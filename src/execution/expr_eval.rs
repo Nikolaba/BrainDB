@@ -62,6 +62,7 @@ pub fn cast_value(value: Value, target: &DataType) -> Value {
 }
 
 pub fn eval_function(name: &str, args: &[Value]) -> Value {
+    // SQL.4 function registry: date parts, NOW, and basic string helpers.
     match name.to_ascii_uppercase().as_str() {
         "YEAR" => args
             .first()
@@ -126,7 +127,7 @@ fn as_number(v: &Value) -> Option<f64> {
 }
 
 fn apply_binary(op: BinaryOp, left: Value, right: Value) -> Value {
-    // String concat via + when either side is varchar-like and not both numeric.
+    // SQL.5: arithmetic (+ - * /) with Null on divide-by-zero; + also concatenates strings.
     if matches!(op, BinaryOp::Add) {
         let left_num = as_number(&left);
         let right_num = as_number(&right);
