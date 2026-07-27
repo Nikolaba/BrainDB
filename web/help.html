@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BrainDB Help</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body class="help-page-body">
+    <div class="help-page-container">
+        <div class="help-page-card">
+            <div id="help-content" class="markdown-body">
+                <div class="loading">Loading BrainDB help...</div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script>
+        async function loadHelp() {
+            const helpContent = document.getElementById('help-content');
+            try {
+                const response = await fetch('/api/help');
+                if (!response.ok) {
+                    throw new Error('Failed to load help');
+                }
+
+                const markdown = await response.text();
+                helpContent.innerHTML = marked.parse(markdown);
+            } catch (error) {
+                console.error('Failed to load BrainDB help:', error);
+                helpContent.innerHTML = '<div class="error-message">Failed to load BrainDB help.</div>';
+            }
+        }
+
+        loadHelp();
+    </script>
+</body>
+
+</html>

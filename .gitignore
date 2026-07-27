@@ -1,0 +1,26 @@
+/target
+
+# Local runtime config and secrets
+/brain_config.json
+
+# Local development certificates
+/certs/
+
+# Runtime database artifacts
+/*.mdf
+/*.wal
+/*.walpos
+/*.tmp
+
+# Local generated images/data
+/images/
+/artifacts/
+/__pycache__/
+
+# Criterion benchmark output
+/target/criterion/
+
+# Cursor local metadata
+/.cursor/*
+!/.cursor/rules/
+!/.cursor/rules/**

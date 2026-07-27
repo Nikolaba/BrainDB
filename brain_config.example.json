@@ -1,0 +1,41 @@
+{
+  "databases": [
+    {
+      "name": "master",
+      "data_file": "./master.mdf",
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "size_bytes": 0,
+      "vectorization": {
+        "image_storage_path": "./images",
+        "image_vector_dimension": 512,
+        "text_vector_dimension": 768,
+        "model_path": "./models"
+      }
+    }
+  ],
+  "current_database": "master",
+  "auth": {
+    "jwt_secret": "replace-this-with-a-local-secret",
+    "token_ttl_minutes": 60,
+    "logins": []
+  },
+  "server": {
+    "https_enabled": false,
+    "https_host": "127.0.0.1",
+    "https_port": 8080,
+    "tls_cert_path": "./certs/localhost.crt",
+    "tls_key_path": "./certs/localhost.key",
+    "tcp_enabled": true,
+    "tcp_host": "127.0.0.1",
+    "tcp_port": 14330,
+    "generated_user_endpoints": {
+      "enabled": false,
+      "https_enabled": false,
+      "host": "127.0.0.1",
+      "port": 9080,
+      "tls_cert_path": "./certs/generated_endpoints.crt",
+      "tls_key_path": "./certs/generated_endpoints.key"
+    }
+  },
+  "user_endpoints": []
+}

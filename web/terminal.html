@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BrainDB Terminal</title>
+    <link rel="stylesheet" href="styles.css?v=20260514_terminal_runtime_fix">
+</head>
+
+<body class="terminal-page-body">
+    <div class="terminal-page">
+        <div class="terminal-header">
+            <div>
+                <h1>Multi-Runtime Terminal</h1>
+                <p id="terminal-subtitle" class="terminal-subtitle">Run BrainDB, Python, or PowerShell commands from one web terminal.</p>
+            </div>
+            <div class="terminal-toolbar">
+                <label class="terminal-runtime-picker">
+                    <span>Runtime</span>
+                    <select id="terminal-runtime-select" class="admin-input terminal-runtime-select">
+                        <option value="braindb">BrainDB</option>
+                        <option value="python">Python</option>
+                        <option value="powershell">PowerShell</option>
+                    </select>
+                </label>
+                <button id="terminal-clear-btn" class="btn-secondary" type="button">Clear Output</button>
+            </div>
+        </div>
+
+        <div id="terminal-output" class="terminal-output"></div>
+
+        <form id="terminal-form" class="terminal-form">
+            <label class="terminal-prompt" for="terminal-input" id="terminal-prompt-label">anonymous@master&gt;</label>
+            <input id="terminal-input" class="terminal-input" type="text" autocomplete="off"
+                placeholder="Type a BrainDB command..." />
+            <button class="btn-primary" type="submit">Run</button>
+        </form>
+    </div>
+
+    <script src="terminal.js?v=20260514_terminal_runtime_fix"></script>
+</body>
+
+</html>

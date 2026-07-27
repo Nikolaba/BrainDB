@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BrainDB Management Studio</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <div class="header-left">
+                <h1>🧠 BrainDB Management Studio</h1>
+            </div>
+            <div class="header-right">
+                <button id="terminal-btn" class="btn-secondary">Terminal</button>
+                <div class="help-menu">
+                    <button id="help-btn" class="btn-help" title="Open help menu" aria-haspopup="true" aria-expanded="false">❓ Help ▾</button>
+                    <div id="help-dropdown" class="help-dropdown hidden">
+                        <button id="help-docs-link" class="help-dropdown-item" type="button">BrainDB Help</button>
+                        <button id="help-api-docs-link" class="help-dropdown-item" type="button">API Docs</button>
+                    </div>
+                </div>
+                <span id="auth-status" class="current-db">API: <strong>anonymous</strong></span>
+                <button id="login-btn" class="btn-secondary">Login</button>
+                <button id="logout-btn" class="btn-secondary">Logout</button>
+                <div class="current-db">
+                    <span id="current-database">Database: <strong>master</strong></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="main-layout">
+            <!-- Sidebar - Object Explorer -->
+            <div class="sidebar">
+                <div class="sidebar-header">
+                    <h3>📁 Object Explorer</h3>
+                    <button id="refresh-btn" title="Refresh">🔄</button>
+                </div>
+                <div id="tree-view" class="tree-view">
+                    <div class="loading">Loading...</div>
+                </div>
+            </div>
+
+            <!-- Main Content Area -->
+            <div class="content-area">
+                <!-- Query Editor -->
+                <div class="query-editor-container">
+                    <div class="editor-toolbar">
+                        <button id="execute-btn" class="btn-primary">▶ Execute</button>
+                        <button id="convert-endpoint-btn" class="btn-secondary">Convert to Endpoint</button>
+                        <button id="save-query-btn" class="btn-secondary">Save Query</button>
+                        <button id="save-btn" class="btn-primary"
+                            style="background-color: #2e7d32; border-color: #1b5e20;">💾 Save to Storage</button>
+                        <button id="clear-btn" class="btn-secondary">Clear</button>
+                        <span class="toolbar-info">Press Ctrl+Enter to execute</span>
+                    </div>
+                    <textarea id="sql-editor" placeholder="-- Write your SQL query here
+-- Example: SELECT * FROM users.accounts"></textarea>
+                </div>
+
+                <!-- Results Panel -->
+                <div class="results-container">
+                    <div class="results-header">
+                        <h3>Results</h3>
+                        <span id="results-info"></span>
+                    </div>
+                    <div id="results-content" class="results-content">
+                        <div class="empty-state">
+                            <p>Execute a query to see results here</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="user-modal" class="modal">
+        <div class="modal-content compact-modal">
+            <div class="modal-header">
+                <h2 id="user-modal-title">User</h2>
+                <span id="close-user-modal" class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <p id="user-modal-description" class="admin-meta"></p>
+                <form id="user-form" class="modal-form">
+                    <div class="admin-form-row">
+                        <input id="user-form-username" class="admin-input" type="text" placeholder="Username" />
+                        <input id="user-form-password" class="admin-input" type="password" placeholder="Password" />
+                    </div>
+                    <div class="checkbox-row">
+                        <label><input id="user-form-api" type="checkbox" checked /> Enable API</label>
+                        <label><input id="user-form-tcp" type="checkbox" checked /> Enable TCP</label>
+                        <label><input id="user-form-python" type="checkbox" /> Enable Python</label>
+                        <label><input id="user-form-powershell" type="checkbox" /> Enable PowerShell</label>
+                        <label><input id="user-form-endpoints" type="checkbox" /> Can create endpoints</label>
+                    </div>
+                    <div id="user-form-grants" class="grant-grid"></div>
+                    <div class="modal-actions">
+                        <button type="submit" id="user-form-submit" class="btn-primary">Save</button>
+                        <button type="button" id="user-form-cancel" class="btn-secondary">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="properties-modal" class="modal">
+        <div class="modal-content compact-modal">
+            <div class="modal-header">
+                <h2 id="properties-modal-title">Properties</h2>
+                <span id="close-properties-modal" class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div id="properties-modal-content" class="properties-grid"></div>
+                <div class="modal-actions">
+                    <button type="button" id="properties-modal-close-btn" class="btn-secondary">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="endpoint-settings-modal" class="modal">
+        <div class="modal-content compact-modal">
+            <div class="modal-header">
+                <h2>Generated Endpoint Settings</h2>
+                <span id="close-endpoint-settings-modal" class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <p class="admin-meta">Listener changes are saved immediately, but a server restart is required before the new listener configuration takes effect.</p>
+                <form id="endpoint-settings-form" class="modal-form">
+                    <div class="checkbox-row">
+                        <label><input id="endpoint-settings-enabled" type="checkbox" /> Enable generated endpoint listener</label>
+                        <label><input id="endpoint-settings-https-enabled" type="checkbox" /> Enable HTTPS/TLS</label>
+                    </div>
+                    <div class="admin-form-row">
+                        <input id="endpoint-settings-host" class="admin-input" type="text" placeholder="Host" />
+                        <input id="endpoint-settings-port" class="admin-input" type="number" min="1" max="65535" placeholder="Port" />
+                    </div>
+                    <div class="admin-form-row">
+                        <input id="endpoint-settings-cert" class="admin-input" type="text" placeholder="TLS certificate path" />
+                        <input id="endpoint-settings-key" class="admin-input" type="text" placeholder="TLS key path" />
+                    </div>
+                    <div class="modal-actions">
+                        <button type="submit" class="btn-primary">Save settings</button>
+                        <button type="button" id="endpoint-settings-cancel" class="btn-secondary">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="endpoint-modal" class="modal">
+        <div class="modal-content wide-modal">
+            <div class="modal-header">
+                <h2 id="endpoint-modal-title">Generated Endpoint</h2>
+                <span id="close-endpoint-modal" class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <p id="endpoint-modal-description" class="admin-meta"></p>
+                <form id="endpoint-form" class="modal-form">
+                    <div class="admin-form-row">
+                        <input id="endpoint-form-name" class="admin-input" type="text" placeholder="Endpoint name" />
+                        <input id="endpoint-form-slug" class="admin-input" type="text" placeholder="Route slug" />
+                    </div>
+                    <div class="admin-form-row">
+                        <select id="endpoint-form-database" class="admin-input"></select>
+                        <select id="endpoint-form-default-format" class="admin-input">
+                            <option value="json">Default format: JSON</option>
+                            <option value="xml">Default format: XML</option>
+                            <option value="protobuf">Default format: Protobuf</option>
+                        </select>
+                    </div>
+                    <div class="checkbox-row">
+                        <label><input id="endpoint-format-json" type="checkbox" checked /> Allow JSON</label>
+                        <label><input id="endpoint-format-xml" type="checkbox" /> Allow XML</label>
+                        <label><input id="endpoint-format-protobuf" type="checkbox" /> Allow Protobuf</label>
+                    </div>
+                    <label class="form-label" for="endpoint-form-query">Query template</label>
+                    <textarea id="endpoint-form-query" class="modal-textarea" placeholder="SELECT * FROM places.locations WHERE id = @id"></textarea>
+                    <div class="endpoint-form-actions">
+                        <span class="toolbar-info">Use placeholders like <code>@id</code>. Optional lines like <code>DECLARE @id INT</code> are auto-detected and stripped before saving.</span>
+                        <button type="button" id="endpoint-detect-params-btn" class="btn-secondary">Detect Params</button>
+                    </div>
+                    <label class="form-label">Parameters</label>
+                    <div id="endpoint-params-container" class="endpoint-params-container"></div>
+                    <div class="preview-box">
+                        <div><strong>Preview URL:</strong> <span id="endpoint-preview-url"></span></div>
+                        <div id="endpoint-preview-note" class="admin-meta"></div>
+                    </div>
+                    <div class="modal-actions">
+                        <button type="submit" id="endpoint-form-submit" class="btn-primary">Save endpoint</button>
+                        <button type="button" id="endpoint-form-cancel" class="btn-secondary">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="tree-context-menu" class="context-menu hidden"></div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>

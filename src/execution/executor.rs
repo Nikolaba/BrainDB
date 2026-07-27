@@ -1,0 +1,1258 @@
+use std::fs;
+use std::path::Path;
+
+use crate::auth::model::DatabaseRole;
+use crate::auth::service::{
+    create_login, first_accessible_database, grant_database_role, is_server_admin,
+    login_has_database_role, set_login_api_enabled, set_login_tcp_enabled,
+    visible_databases_for_login,
+};
+use crate::core::value::{DataType, Value};
+use crate::database::manager::DatabaseManager;
+use crate::execution::result::ExecutionResult;
+use crate::graph::model::Edge;
+use crate::memory::build_account_memory_runtime_rows;
+use crate::parser::{self, Command, JoinType};
+use crate::table::model::Row;
+use crate::vector::vectorizer::{ImageVectorizer, StubVectorizer};
+
+#[derive(Debug, Clone)]
+pub struct ApiExecutionContext {
+    pub username: String,
+    pub database_override: Option<String>,
+    pub allow_run_script: bool,
+}
+
+pub fn execute_sql(mgr: &mut DatabaseManager, sql: &str) -> ExecutionResult {
+    execute_sql_internal(mgr, sql, None)
+}
+
+pub fn execute_sql_as_api_user(
+    mgr: &mut DatabaseManager,
+    sql: &str,
+    username: &str,
+    database_override: Option<&str>,
+) -> ExecutionResult {
+    execute_sql_internal(
+        mgr,
+        sql,
+        Some(ApiExecutionContext {
+            username: username.to_string(),
+            database_override: database_override.map(|db| db.to_string()),
+            allow_run_script: false,
+        }),
+    )
+}
+
+pub fn execute_terminal_command_as_api_user(
+    mgr: &mut DatabaseManager,
+    command: &str,
+    username: &str,
+    database_override: Option<&str>,
+) -> ExecutionResult {
+    execute_sql_internal(
+        mgr,
+        command,
+        Some(ApiExecutionContext {
+            username: username.to_string(),
+            database_override: database_override.map(|db| db.to_string()),
+            allow_run_script: true,
+        }),
+    )
+}
+
+pub fn execute_sql_as_tcp_user(
+    mgr: &mut DatabaseManager,
+    sql: &str,
+    username: &str,
+    session_database: &mut Option<String>,
+) -> ExecutionResult {
+    match parser::parse_command(sql) {
+        Command::UseDatabase { name } => {
+            if mgr.config.get_database(&name).is_none() {
+                return ExecutionResult::error(format!("Database '{}' does not exist", name));
+            }
+            if !login_has_database_role(&mgr.config, username, &name, DatabaseRole::Read) {
+                return ExecutionResult::error(format!(
+                    "Login '{}' does not have Read access on database '{}'.",
+                    username, name
+                ));
+            }
+            *session_database = Some(name.clone());
+            ExecutionResult::success(format!("Switched session to database '{}'.", name))
+        }
+        _ => {
+            if session_database.is_none() {
+                *session_database = first_accessible_database(&mgr.config, username);
+            }
+            execute_sql_as_api_user(mgr, sql, username, session_database.as_deref())
+        }
+    }
+}
+
+fn execute_sql_internal(
+    mgr: &mut DatabaseManager,
+    sql: &str,
+    api_context: Option<ApiExecutionContext>,
+) -> ExecutionResult {
+    let mut command_queue = vec![sql.to_string()];
+    let mut last_result = ExecutionResult::success("No commands matched");
+
+    while let Some(current_sql) = command_queue.first().cloned() {
+        command_queue.remove(0);
+        let command = parser::parse_command(&current_sql);
+
+        if let Some(ref context) = api_context {
+            if let Err(message) = authorize_api_command(mgr, context, &command) {
+                return ExecutionResult::error(message);
+            }
+        }
+
+        let override_db = api_context
+            .as_ref()
+            .and_then(|context| database_override_for_command(context, &command));
+
+        last_result = with_database_override(mgr, override_db, |mgr| {
+            execute_command(mgr, command, &mut command_queue, api_context.as_ref())
+        });
+        if last_result.should_exit {
+            break;
+        }
+    }
+
+    last_result
+}
+
+fn execute_command(
+    mgr: &mut DatabaseManager,
+    command: Command,
+    command_queue: &mut Vec<String>,
+    api_context: Option<&ApiExecutionContext>,
+) -> ExecutionResult {
+    match command {
+        Command::CreateDatabase { name, path } => match mgr.create_database(name.clone(), path) {
+            Ok(_) => {
+                let _ = mgr.save_config();
+                ExecutionResult::success(format!("Database '{}' created.", name))
+            }
+            Err(e) => ExecutionResult::error(e),
+        },
+        Command::DropDatabase { name } => match mgr.drop_database(&name) {
+            Ok(_) => {
+                let _ = mgr.save_config();
+                ExecutionResult::success(format!("Database '{}' dropped.", name))
+            }
+            Err(e) => ExecutionResult::error(e),
+        },
+        Command::UseDatabase { name } => match mgr.use_database(name.clone()) {
+            Ok(_) => {
+                let _ = mgr.save_config();
+                ExecutionResult::success(format!("Switched to database '{}'.", name))
+            }
+            Err(e) => ExecutionResult::error(e),
+        },
+        Command::CreateLogin { username, password } => {
+            match create_login(&mut mgr.config, username.clone(), &password) {
+                Ok(_) => {
+                    let _ = mgr.save_config();
+                    ExecutionResult::success(format!("Login '{}' created.", username))
+                }
+                Err(e) => ExecutionResult::error(e),
+            }
+        }
+        Command::AlterLoginApi { username, enabled } => {
+            match set_login_api_enabled(&mut mgr.config, &username, enabled) {
+                Ok(_) => {
+                    let _ = mgr.save_config();
+                    let state = if enabled { "enabled" } else { "disabled" };
+                    ExecutionResult::success(format!("API {} for login '{}'.", state, username))
+                }
+                Err(e) => ExecutionResult::error(e),
+            }
+        }
+        Command::AlterLoginTcp { username, enabled } => {
+            match set_login_tcp_enabled(&mut mgr.config, &username, enabled) {
+                Ok(_) => {
+                    let _ = mgr.save_config();
+                    let state = if enabled { "enabled" } else { "disabled" };
+                    ExecutionResult::success(format!("TCP {} for login '{}'.", state, username))
+                }
+                Err(e) => ExecutionResult::error(e),
+            }
+        }
+        Command::GrantDatabaseRole {
+            username,
+            database,
+            role,
+        } => match grant_database_role(&mut mgr.config, &username, &database, role) {
+            Ok(_) => {
+                let _ = mgr.save_config();
+                ExecutionResult::success(format!(
+                    "Granted {:?} on database '{}' to '{}'.",
+                    role, database, username
+                ))
+            }
+            Err(e) => ExecutionResult::error(e),
+        },
+        Command::CreateTable { name, schema } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.create_table(name.clone(), schema) {
+                    Ok(_) => ExecutionResult::success(format!("Table '{}' created.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::CreateProcedure {
+            name,
+            parameters,
+            body,
+        } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.create_procedure(name.clone(), parameters, body) {
+                    Ok(_) => ExecutionResult::success(format!("Procedure '{}' created.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::CreateFunction {
+            name,
+            parameters,
+            return_type,
+            body,
+        } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.create_function(name.clone(), parameters, return_type, body) {
+                    Ok(_) => ExecutionResult::success(format!("Function '{}' created.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::CallProcedure { name, arguments } => {
+            if let Some(db) = mgr.get_current_database() {
+                match db.prepare_procedure_statements(&name, &arguments) {
+                    Ok(stmts) => {
+                        command_queue.splice(0..0, stmts);
+                        ExecutionResult::success(format!("Procedure '{}' expanded.", name))
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::DropTable { name } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.drop_table(&name) {
+                    Ok(_) => ExecutionResult::success(format!("Table '{}' dropped.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::TruncateTable { name } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.truncate_table(&name) {
+                    Ok(_) => ExecutionResult::success(format!("Table '{}' truncated.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::DeleteFrom {
+            table_name,
+            where_clause,
+        } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.delete_rows(&table_name, where_clause.as_ref()) {
+                    Ok(count) => ExecutionResult::success(format!(
+                        "Deleted {} row(s) from '{}'.",
+                        count, table_name
+                    )),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::InsertInto {
+            table_name,
+            values,
+            add_vector,
+        } => {
+            let (storage_path, vector_dimension) = current_vector_defaults(mgr);
+            if let Some(db) = mgr.get_current_database_mut() {
+                let result = if add_vector {
+                    let vectorizer = StubVectorizer::new(vector_dimension);
+                    db.insert_row_with_vectorization(
+                        &table_name,
+                        values,
+                        true,
+                        Some(&vectorizer),
+                        &storage_path,
+                        vector_dimension,
+                    )
+                } else {
+                    db.insert_row(&table_name, values)
+                };
+
+                match result {
+                    Ok(_) => {
+                        ExecutionResult::success(format!("Row inserted into '{}'.", table_name))
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::CreateGraphEdge { name } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.create_graph(name.clone()) {
+                    Ok(_) => ExecutionResult::success(format!("Graph '{}' created.", name)),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::CreateVector { name } => {
+            let (_, vector_dimension) = current_vector_defaults(mgr);
+            if let Some(db) = mgr.get_current_database_mut() {
+                match db.create_vector_collection(name.clone(), vector_dimension) {
+                    Ok(_) => {
+                        ExecutionResult::success(format!("Vector collection '{}' created.", name))
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::InsertEdge {
+            graph_name,
+            from_table,
+            from_id,
+            relationship,
+            to_table,
+            to_id,
+        } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                let from_id_val = Value::from_string(&from_id, &DataType::Int);
+                let to_id_val = Value::from_string(&to_id, &DataType::Int);
+
+                match db.insert_edge(
+                    &graph_name,
+                    &from_table,
+                    from_id_val,
+                    &relationship,
+                    &to_table,
+                    to_id_val,
+                ) {
+                    Ok(_) => ExecutionResult::success(format!(
+                        "Edge inserted into graph '{}'.",
+                        graph_name
+                    )),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::InsertVector {
+            collection_name,
+            table_ref,
+            row_id,
+            vector,
+        } => {
+            if let Some(db) = mgr.get_current_database_mut() {
+                let row_id_val = row_id.map(|id| Value::from_string(&id, &DataType::Int));
+                match db.insert_vector(&collection_name, table_ref, row_id_val, vector) {
+                    Ok(_) => ExecutionResult::success(format!(
+                        "Vector inserted into collection '{}'.",
+                        collection_name
+                    )),
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SelectTable { name, where_clause } => {
+            if let Some(db) = mgr.get_current_database() {
+                match db.get_table(&name) {
+                    Ok(table) => {
+                        let columns = table
+                            .schema
+                            .columns
+                            .iter()
+                            .map(|c| c.name.clone())
+                            .collect::<Vec<_>>();
+                        let mut filtered_rows: Vec<&Row> = table.rows.iter().collect();
+
+                        if let Some(where_cond) = &where_clause {
+                            if let Some(col_idx) = table
+                                .schema
+                                .columns
+                                .iter()
+                                .position(|c| c.name.eq_ignore_ascii_case(&where_cond.column))
+                            {
+                                let col_type = &table.schema.columns[col_idx].data_type;
+                                let target_value = Value::from_string(&where_cond.value, col_type);
+
+                                filtered_rows.retain(|row| {
+                                    row.values
+                                        .get(col_idx)
+                                        .map(|val| val.compare(&where_cond.operator, &target_value))
+                                        .unwrap_or(false)
+                                });
+                            }
+                        }
+
+                        let rows = filtered_rows
+                            .iter()
+                            .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
+                            .collect::<Vec<Vec<String>>>();
+                        ExecutionResult::success_with_rows(
+                            format!("{} row(s) returned", rows.len()),
+                            columns,
+                            rows,
+                        )
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SelectJoin {
+            left_table,
+            right_table,
+            join_type,
+            join_condition,
+            where_clause: _,
+        } => {
+            if let Some(db) = mgr.get_current_database() {
+                let left = match db.get_table(&left_table) {
+                    Ok(t) => t,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+                let right = match db.get_table(&right_table) {
+                    Ok(t) => t,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+
+                let left_col_name = join_condition
+                    .left_column
+                    .split('.')
+                    .last()
+                    .unwrap_or(&join_condition.left_column);
+                let right_col_name = join_condition
+                    .right_column
+                    .split('.')
+                    .last()
+                    .unwrap_or(&join_condition.right_column);
+
+                let left_idx = match left
+                    .schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name == left_col_name)
+                {
+                    Some(idx) => idx,
+                    None => return ExecutionResult::error("Join columns not found in tables"),
+                };
+                let right_idx = match right
+                    .schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name == right_col_name)
+                {
+                    Some(idx) => idx,
+                    None => return ExecutionResult::error("Join columns not found in tables"),
+                };
+
+                let mut columns = Vec::new();
+                for col in &left.schema.columns {
+                    columns.push(format!("{}.{}", left_table, col.name));
+                }
+                for col in &right.schema.columns {
+                    columns.push(format!("{}.{}", right_table, col.name));
+                }
+
+                let mut result_rows = Vec::new();
+
+                match join_type {
+                    JoinType::Inner => {
+                        for left_row in &left.rows {
+                            for right_row in &right.rows {
+                                if left_row.values[left_idx] == right_row.values[right_idx] {
+                                    let mut combined = left_row.values.clone();
+                                    combined.extend(right_row.values.clone());
+                                    result_rows.push(combined);
+                                }
+                            }
+                        }
+                    }
+                    JoinType::Left => {
+                        for left_row in &left.rows {
+                            let mut matched = false;
+                            for right_row in &right.rows {
+                                if left_row.values[left_idx] == right_row.values[right_idx] {
+                                    let mut combined = left_row.values.clone();
+                                    combined.extend(right_row.values.clone());
+                                    result_rows.push(combined);
+                                    matched = true;
+                                }
+                            }
+                            if !matched {
+                                let mut combined = left_row.values.clone();
+                                for _ in &right.schema.columns {
+                                    combined.push(Value::Varchar("NULL".to_string()));
+                                }
+                                result_rows.push(combined);
+                            }
+                        }
+                    }
+                    JoinType::Right => {
+                        for right_row in &right.rows {
+                            let mut matched = false;
+                            for left_row in &left.rows {
+                                if left_row.values[left_idx] == right_row.values[right_idx] {
+                                    let mut combined = left_row.values.clone();
+                                    combined.extend(right_row.values.clone());
+                                    result_rows.push(combined);
+                                    matched = true;
+                                }
+                            }
+                            if !matched {
+                                let mut combined = Vec::new();
+                                for _ in &left.schema.columns {
+                                    combined.push(Value::Varchar("NULL".to_string()));
+                                }
+                                combined.extend(right_row.values.clone());
+                                result_rows.push(combined);
+                            }
+                        }
+                    }
+                }
+
+                let rows = result_rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(|v| format!("{:?}", v)).collect())
+                    .collect::<Vec<Vec<String>>>();
+
+                ExecutionResult::success_with_rows(
+                    format!("{} row(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SelectGraph { name, where_clause } => {
+            if let Some(db) = mgr.get_current_database() {
+                match db.get_graph(&name) {
+                    Ok(graph) => {
+                        let mut filtered_edges: Vec<&Edge> = graph.edges.iter().collect();
+                        if let Some(where_cond) = &where_clause {
+                            filtered_edges.retain(|edge| {
+                                match where_cond.column.to_ascii_lowercase().as_str() {
+                                    "relationship" => {
+                                        let val = Value::Varchar(edge.relationship.clone());
+                                        let target = Value::Varchar(where_cond.value.clone());
+                                        val.compare(&where_cond.operator, &target)
+                                    }
+                                    "from_table" => {
+                                        let val = Value::Varchar(edge.from_table.clone());
+                                        let target = Value::Varchar(where_cond.value.clone());
+                                        val.compare(&where_cond.operator, &target)
+                                    }
+                                    _ => false,
+                                }
+                            });
+                        }
+
+                        let columns = vec![
+                            "from_table".to_string(),
+                            "from_id".to_string(),
+                            "relationship".to_string(),
+                            "to_table".to_string(),
+                            "to_id".to_string(),
+                        ];
+                        let rows = filtered_edges
+                            .iter()
+                            .map(|edge| {
+                                vec![
+                                    edge.from_table.clone(),
+                                    format!("{:?}", edge.from_id),
+                                    edge.relationship.clone(),
+                                    edge.to_table.clone(),
+                                    format!("{:?}", edge.to_id),
+                                ]
+                            })
+                            .collect::<Vec<Vec<String>>>();
+
+                        ExecutionResult::success_with_rows(
+                            format!("{} edge(s) returned", rows.len()),
+                            columns,
+                            rows,
+                        )
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SelectGraphEdges {
+            graph_name,
+            where_clause,
+        } => execute_command(
+            mgr,
+            Command::SelectGraph {
+                name: graph_name,
+                where_clause,
+            },
+            command_queue,
+            api_context,
+        ),
+        Command::SelectVector {
+            name,
+            where_clause: _,
+        } => {
+            if let Some(db) = mgr.get_current_database() {
+                match db.get_vector_collection(&name) {
+                    Ok(vec_col) => {
+                        let columns = vec![
+                            "index".to_string(),
+                            "table_ref".to_string(),
+                            "row_id".to_string(),
+                            "vector".to_string(),
+                        ];
+                        let rows = vec_col
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, entry)| {
+                                vec![
+                                    idx.to_string(),
+                                    entry.table_ref.clone().unwrap_or("NULL".to_string()),
+                                    entry
+                                        .row_id
+                                        .as_ref()
+                                        .map(|v| format!("{:?}", v))
+                                        .unwrap_or("NULL".to_string()),
+                                    format!(
+                                        "[{}]",
+                                        entry
+                                            .vector
+                                            .iter()
+                                            .map(|v| format!("{:.3}", v))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    ),
+                                ]
+                            })
+                            .collect::<Vec<Vec<String>>>();
+
+                        ExecutionResult::success_with_rows(
+                            format!("{} entry(s) returned", rows.len()),
+                            columns,
+                            rows,
+                        )
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SelectWithGraphVector {
+            target_table,
+            graph_name,
+            relationship,
+            vector_collection,
+            image_path,
+        } => {
+            if let Some(db) = mgr.get_current_database() {
+                let dimension = match db.get_vector_collection(&vector_collection) {
+                    Ok(c) => c.dimension,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+                let vectorizer = StubVectorizer::new(dimension);
+                let target_vec = match vectorizer.vectorize_image(&image_path) {
+                    Ok(v) => v,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+
+                let similar_vectors =
+                    match db.find_similar_vectors(&vector_collection, &target_vec, Some(1)) {
+                        Ok(v) => v,
+                        Err(e) => return ExecutionResult::error(e),
+                    };
+
+                if similar_vectors.is_empty() {
+                    return ExecutionResult::success_with_rows(
+                        "0 row(s) returned (no similar vectors found)",
+                        vec![],
+                        vec![],
+                    );
+                }
+
+                let closest_match = similar_vectors[0].1;
+                let closest_id = match &closest_match.row_id {
+                    Some(id) => id.clone(),
+                    None => {
+                        return ExecutionResult::error("Matched vector has no associated row ID")
+                    }
+                };
+
+                let related_nodes =
+                    match db.find_related_nodes(&graph_name, &relationship, &closest_id) {
+                        Ok(nodes) => nodes,
+                        Err(e) => return ExecutionResult::error(e),
+                    };
+
+                let valid_ids: Vec<Value> = related_nodes
+                    .into_iter()
+                    .filter(|(tbl, _)| *tbl == target_table)
+                    .map(|(_, id)| id)
+                    .collect();
+
+                if valid_ids.is_empty() {
+                    return ExecutionResult::success_with_rows(
+                        "0 row(s) returned (no related nodes in target table)",
+                        vec![],
+                        vec![],
+                    );
+                }
+
+                let table = match db.get_table(&target_table) {
+                    Ok(t) => t,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+
+                let columns = table
+                    .schema
+                    .columns
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>();
+
+                let rows = table
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        row.values
+                            .get(0)
+                            .map(|id| valid_ids.contains(id))
+                            .unwrap_or(false)
+                    })
+                    .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
+                    .collect::<Vec<Vec<String>>>();
+
+                ExecutionResult::success_with_rows(
+                    format!("{} row(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::FindVector {
+            collection_name,
+            image_path,
+        } => {
+            if let Some(db) = mgr.get_current_database() {
+                let dimension = match db.get_vector_collection(&collection_name) {
+                    Ok(col) => col.dimension,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+                let vectorizer = StubVectorizer::new(dimension);
+                let target_vec = match vectorizer.vectorize_image(&image_path) {
+                    Ok(v) => v,
+                    Err(e) => return ExecutionResult::error(e),
+                };
+
+                match db.find_similar_vectors(&collection_name, &target_vec, Some(10)) {
+                    Ok(similar_vectors) => {
+                        let columns = vec![
+                            "similarity_score".to_string(),
+                            "table_ref".to_string(),
+                            "row_id".to_string(),
+                        ];
+                        let rows = similar_vectors
+                            .into_iter()
+                            .map(|(score, entry)| {
+                                vec![
+                                    format!("{:.4}", score),
+                                    entry.table_ref.clone().unwrap_or("NULL".to_string()),
+                                    entry
+                                        .row_id
+                                        .as_ref()
+                                        .map(|v| format!("{:?}", v))
+                                        .unwrap_or("NULL".to_string()),
+                                ]
+                            })
+                            .collect::<Vec<Vec<String>>>();
+                        ExecutionResult::success_with_rows(
+                            format!("{} similar vector(s) found", rows.len()),
+                            columns,
+                            rows,
+                        )
+                    }
+                    Err(e) => ExecutionResult::error(e),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysTables => {
+            if let Some(db) = mgr.get_current_database() {
+                let columns = vec!["table_name".to_string(), "columns".to_string()];
+                let rows = db
+                    .tables
+                    .iter()
+                    .map(|(name, table)| vec![name.clone(), table.schema.columns.len().to_string()])
+                    .collect::<Vec<Vec<String>>>();
+                ExecutionResult::success_with_rows(
+                    format!("{} table(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysColumns => {
+            if let Some(db) = mgr.get_current_database() {
+                let columns = vec![
+                    "table_name".to_string(),
+                    "column_name".to_string(),
+                    "data_type".to_string(),
+                ];
+                let mut rows = Vec::new();
+                for (table_name, table) in &db.tables {
+                    for col in &table.schema.columns {
+                        rows.push(vec![
+                            table_name.clone(),
+                            col.name.clone(),
+                            format!("{:?}", col.data_type),
+                        ]);
+                    }
+                }
+                ExecutionResult::success_with_rows(
+                    format!("{} column(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysGraphs => {
+            if let Some(db) = mgr.get_current_database() {
+                let columns = vec!["graph_name".to_string(), "edges".to_string()];
+                let rows = db
+                    .graphs
+                    .iter()
+                    .map(|(name, graph)| vec![name.clone(), graph.edges.len().to_string()])
+                    .collect::<Vec<Vec<String>>>();
+                ExecutionResult::success_with_rows(
+                    format!("{} graph(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysVectors => {
+            if let Some(db) = mgr.get_current_database() {
+                let columns = vec![
+                    "vector_name".to_string(),
+                    "dimension".to_string(),
+                    "entries".to_string(),
+                ];
+                let rows = db
+                    .vectors
+                    .iter()
+                    .map(|(name, vec_col)| {
+                        vec![
+                            name.clone(),
+                            vec_col.dimension.to_string(),
+                            vec_col.entries.len().to_string(),
+                        ]
+                    })
+                    .collect::<Vec<Vec<String>>>();
+                ExecutionResult::success_with_rows(
+                    format!("{} vector collection(s) returned", rows.len()),
+                    columns,
+                    rows,
+                )
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysMemoryAccounts {
+            top_k,
+            task_context,
+        } => {
+            if let Some(db) = mgr.get_current_database() {
+                match build_account_memory_runtime_rows(db, top_k, task_context.as_ref()) {
+                    Ok(runtime_rows) => {
+                        let columns = vec![
+                            "entity_id".to_string(),
+                            "memory_card".to_string(),
+                            "gate_path".to_string(),
+                            "top_retrieval_score".to_string(),
+                            "admitted_ref_count".to_string(),
+                        ];
+                        let rows = runtime_rows
+                            .into_iter()
+                            .map(|row| {
+                                vec![
+                                    row.entity_id,
+                                    row.memory_card,
+                                    row.gate_path,
+                                    format!("{:.4}", row.top_retrieval_score),
+                                    row.admitted_ref_count.to_string(),
+                                ]
+                            })
+                            .collect::<Vec<Vec<String>>>();
+                        ExecutionResult::success_with_rows(
+                            format!("{} memory runtime row(s) returned", rows.len()),
+                            columns,
+                            rows,
+                        )
+                    }
+                    Err(error) => ExecutionResult::error(error),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
+        Command::SysDatabases => {
+            let visible_databases =
+                api_context.map(|ctx| visible_databases_for_login(&mgr.config, &ctx.username));
+            let columns = vec![
+                "database_name".to_string(),
+                "data_file".to_string(),
+                "created_at".to_string(),
+                "size_bytes".to_string(),
+            ];
+            let rows = mgr
+                .config
+                .databases
+                .iter()
+                .filter(|db_info| {
+                    visible_databases
+                        .as_ref()
+                        .map(|visible| visible.contains(&db_info.name))
+                        .unwrap_or(true)
+                })
+                .map(|db_info| {
+                    vec![
+                        db_info.name.clone(),
+                        db_info.data_file.clone(),
+                        db_info.created_at.clone(),
+                        db_info.size_bytes.to_string(),
+                    ]
+                })
+                .collect::<Vec<Vec<String>>>();
+            ExecutionResult::success_with_rows(
+                format!("{} database(s) returned", rows.len()),
+                columns,
+                rows,
+            )
+        }
+        Command::SysFiles => {
+            let visible_databases =
+                api_context.map(|ctx| visible_databases_for_login(&mgr.config, &ctx.username));
+            let columns = vec![
+                "database_name".to_string(),
+                "file_type".to_string(),
+                "file_path".to_string(),
+                "size_bytes".to_string(),
+            ];
+            let rows = mgr
+                .config
+                .databases
+                .iter()
+                .filter(|db_info| {
+                    visible_databases
+                        .as_ref()
+                        .map(|visible| visible.contains(&db_info.name))
+                        .unwrap_or(true)
+                })
+                .map(|db_info| {
+                    vec![
+                        db_info.name.clone(),
+                        "DATA".to_string(),
+                        db_info.data_file.clone(),
+                        db_info.size_bytes.to_string(),
+                    ]
+                })
+                .collect::<Vec<Vec<String>>>();
+            ExecutionResult::success_with_rows(
+                format!("{} file(s) returned", rows.len()),
+                columns,
+                rows,
+            )
+        }
+        Command::LoadToStorage => match mgr.save_current_database() {
+            Ok(_) => {
+                let _ = mgr.save_config();
+                ExecutionResult::success(format!(
+                    "Database '{}' saved to storage.",
+                    mgr.config.current_database
+                ))
+            }
+            Err(e) => ExecutionResult::error(format!("Error saving database: {}", e)),
+        },
+        Command::RunScript { path } => match load_bql_script_commands(&path) {
+            Ok(commands) if commands.is_empty() => {
+                ExecutionResult::error(format!("No executable commands found in '{}'.", path))
+            }
+            Ok(commands) => {
+                command_queue.splice(0..0, commands);
+                ExecutionResult::success(format!("Loaded script '{}'.", path))
+            }
+            Err(e) => ExecutionResult::error(e),
+        },
+        Command::Exit => {
+            let _ = mgr.save_all();
+            ExecutionResult::exit("Exiting...")
+        }
+        Command::Unknown(cmd) => ExecutionResult::error(format!("Unknown command: {}", cmd)),
+    }
+}
+
+fn no_database_selected() -> ExecutionResult {
+    ExecutionResult::error("No database selected.")
+}
+
+fn authorize_api_command(
+    mgr: &DatabaseManager,
+    context: &ApiExecutionContext,
+    command: &Command,
+) -> Result<(), String> {
+    match command {
+        Command::CreateDatabase { .. } => {
+            if is_server_admin(&mgr.config, &context.username) {
+                Ok(())
+            } else {
+                Err("This command is not allowed through remote access.".to_string())
+            }
+        }
+        Command::DropDatabase { .. }
+        | Command::UseDatabase { .. }
+        | Command::CreateLogin { .. }
+        | Command::AlterLoginApi { .. }
+        | Command::AlterLoginTcp { .. }
+        | Command::Exit => Err("This command is not allowed through remote access.".to_string()),
+        Command::RunScript { .. } => {
+            if context.allow_run_script && is_server_admin(&mgr.config, &context.username) {
+                Ok(())
+            } else {
+                Err(
+                    "This command is only allowed through the web terminal for server admins."
+                        .to_string(),
+                )
+            }
+        }
+        Command::GrantDatabaseRole { database, .. } => {
+            require_database_role(mgr, &context.username, database, DatabaseRole::Owner)
+        }
+        Command::SelectTable { .. }
+        | Command::SelectJoin { .. }
+        | Command::SelectGraph { .. }
+        | Command::SelectGraphEdges { .. }
+        | Command::SelectVector { .. }
+        | Command::SelectWithGraphVector { .. }
+        | Command::FindVector { .. }
+        | Command::SysTables
+        | Command::SysColumns
+        | Command::SysGraphs
+        | Command::SysVectors
+        | Command::SysMemoryAccounts { .. } => {
+            let database = database_name_for_contextual_command(mgr, context)?;
+            require_database_role(mgr, &context.username, &database, DatabaseRole::Read)
+        }
+        Command::CreateTable { .. }
+        | Command::CreateProcedure { .. }
+        | Command::CreateFunction { .. }
+        | Command::CallProcedure { .. }
+        | Command::DropTable { .. }
+        | Command::TruncateTable { .. }
+        | Command::DeleteFrom { .. }
+        | Command::InsertInto { .. }
+        | Command::CreateGraphEdge { .. }
+        | Command::CreateVector { .. }
+        | Command::InsertEdge { .. }
+        | Command::InsertVector { .. }
+        | Command::LoadToStorage => {
+            let database = database_name_for_contextual_command(mgr, context)?;
+            require_database_role(mgr, &context.username, &database, DatabaseRole::Write)
+        }
+        Command::SysDatabases | Command::SysFiles | Command::Unknown(_) => Ok(()),
+    }
+}
+
+fn require_database_role(
+    mgr: &DatabaseManager,
+    username: &str,
+    database: &str,
+    required: DatabaseRole,
+) -> Result<(), String> {
+    if login_has_database_role(&mgr.config, username, database, required) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Login '{}' does not have {:?} access on database '{}'.",
+            username, required, database
+        ))
+    }
+}
+
+fn database_name_for_contextual_command(
+    mgr: &DatabaseManager,
+    context: &ApiExecutionContext,
+) -> Result<String, String> {
+    context
+        .database_override
+        .clone()
+        .or_else(|| Some(mgr.config.current_database.clone()))
+        .filter(|db| !db.is_empty())
+        .ok_or_else(|| "No database selected.".to_string())
+}
+
+fn database_override_for_command<'a>(
+    context: &'a ApiExecutionContext,
+    command: &Command,
+) -> Option<&'a str> {
+    match command {
+        Command::CreateTable { .. }
+        | Command::CreateProcedure { .. }
+        | Command::CreateFunction { .. }
+        | Command::CallProcedure { .. }
+        | Command::DropTable { .. }
+        | Command::TruncateTable { .. }
+        | Command::DeleteFrom { .. }
+        | Command::InsertInto { .. }
+        | Command::CreateGraphEdge { .. }
+        | Command::CreateVector { .. }
+        | Command::InsertEdge { .. }
+        | Command::InsertVector { .. }
+        | Command::SelectTable { .. }
+        | Command::SelectJoin { .. }
+        | Command::SelectGraph { .. }
+        | Command::SelectGraphEdges { .. }
+        | Command::SelectVector { .. }
+        | Command::SelectWithGraphVector { .. }
+        | Command::FindVector { .. }
+        | Command::SysTables
+        | Command::SysColumns
+        | Command::SysGraphs
+        | Command::SysVectors
+        | Command::SysMemoryAccounts { .. }
+        | Command::LoadToStorage
+        | Command::RunScript { .. } => context.database_override.as_deref(),
+        _ => None,
+    }
+}
+
+fn with_database_override<T>(
+    mgr: &mut DatabaseManager,
+    override_db: Option<&str>,
+    action: impl FnOnce(&mut DatabaseManager) -> T,
+) -> T {
+    if let Some(database) = override_db {
+        let previous = mgr.config.current_database.clone();
+        if previous != database {
+            mgr.config.current_database = database.to_string();
+            let result = action(mgr);
+            mgr.config.current_database = previous;
+            result
+        } else {
+            action(mgr)
+        }
+    } else {
+        action(mgr)
+    }
+}
+
+fn current_vector_defaults(mgr: &DatabaseManager) -> (String, usize) {
+    mgr.config
+        .get_database(&mgr.config.current_database)
+        .map(|db| {
+            (
+                db.vectorization.image_storage_path.clone(),
+                db.vectorization.image_vector_dimension,
+            )
+        })
+        .unwrap_or_else(|| ("./images".to_string(), 512))
+}
+
+fn load_bql_script_commands(path: &str) -> Result<Vec<String>, String> {
+    let normalized_path = Path::new(path);
+    let extension = normalized_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if !extension.eq_ignore_ascii_case("bql") {
+        return Err("Only .bql files can be executed with run.".to_string());
+    }
+
+    let contents = fs::read_to_string(normalized_path)
+        .map_err(|error| format!("Failed to read script '{}': {}", path, error))?;
+    Ok(split_bql_commands(&contents))
+}
+
+fn split_bql_commands(contents: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+
+        for ch in line.chars() {
+            match ch {
+                '\'' => {
+                    in_quotes = !in_quotes;
+                    current.push(ch);
+                }
+                ';' if !in_quotes => {
+                    let candidate = current.trim();
+                    if !candidate.is_empty() {
+                        commands.push(candidate.to_string());
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+        current.push('\n');
+    }
+
+    let candidate = current.trim();
+    if !candidate.is_empty() {
+        commands.push(candidate.to_string());
+    }
+
+    commands
+}
