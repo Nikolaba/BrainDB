@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod core;
 pub mod database;
+pub mod distributed;
 pub mod execution;
 pub mod graph;
 pub mod memory;
