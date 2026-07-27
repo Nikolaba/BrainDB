@@ -72,6 +72,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .route("/api/query", web::post().to(query::execute_query))
         .route("/api/explain", web::post().to(query::explain_query))
         .route("/api/agent/session", web::post().to(agent::create_session))
+        .route("/api/agent/query", web::post().to(agent::agent_query))
         .route(
             "/api/terminal/execute",
             web::post().to(terminal::execute_terminal),

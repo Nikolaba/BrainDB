@@ -12,7 +12,7 @@ pub type SessionId = String;
 /// Opaque memory / row pointer used in working memory.
 pub type MemoryId = Value;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 #[serde(rename_all = "PascalCase")]
 pub enum Intent {
     Explore,
@@ -81,7 +81,7 @@ impl EmotionalState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub enum QueryPayload {
     Sql(String),
     VectorSearch {
@@ -91,6 +91,7 @@ pub enum QueryPayload {
     },
     GraphTraverse {
         graph: String,
+        #[schema(value_type = Object)]
         from_id: Value,
         relationship: String,
         depth: usize,
@@ -102,7 +103,7 @@ pub enum QueryPayload {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct AgentQuery {
     pub intent: Intent,
     pub emotional_state: EmotionalState,
@@ -114,9 +115,10 @@ pub struct AgentQuery {
     pub database: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct MemoryRecord {
     pub source_table: String,
+    #[schema(value_type = Object)]
     pub row_id: Value,
     pub data: JsonValue,
     pub emotional_tag: Option<EmotionalState>,
@@ -213,7 +215,7 @@ impl From<Edge> for MemoryRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct AgentResponse {
     pub memories: Vec<MemoryRecord>,
     pub emotional_coloring: EmotionalState,
