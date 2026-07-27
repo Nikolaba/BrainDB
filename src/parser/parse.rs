@@ -24,6 +24,8 @@ static SELECT_GRAPH_RE: LazyLock<Regex> = LazyLock::new(|| {
 static SELECT_VECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^select\s+\*\s+from\s+vector\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
 });
+static EXPLAIN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^explain\s+(.+)$").unwrap());
 
 pub fn parse_command(input: &str) -> Command {
     let input = input.trim();
@@ -34,6 +36,14 @@ pub fn parse_command(input: &str) -> Command {
 
     if input.eq_ignore_ascii_case("loadToStorage") {
         return Command::LoadToStorage;
+    }
+
+    if let Some(captures) = EXPLAIN_RE.captures(input) {
+        let inner_sql = captures.get(1).unwrap().as_str().trim();
+        let inner = parse_command(inner_sql);
+        return Command::Explain {
+            inner: Box::new(inner),
+        };
     }
 
     let run_script_regex = Regex::new("(?i)^run\\s+['\"]([^'\"]+\\.bql)['\"]$").unwrap();

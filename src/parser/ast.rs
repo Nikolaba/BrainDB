@@ -142,6 +142,9 @@ pub enum Command {
         collection_name: String,
         image_path: String,
     },
+    Explain {
+        inner: Box<Command>,
+    },
     SysTables,
     SysColumns,
     SysGraphs,

@@ -778,6 +778,25 @@ fn execute_command(
                 no_database_selected()
             }
         }
+        Command::Explain { inner } => {
+            if let Some(db) = mgr.get_current_database() {
+                match crate::execution::planner::plan_query(db, &inner) {
+                    Some(plan) => {
+                        let (columns, rows) = crate::execution::planner::explain_to_rows(&plan);
+                        ExecutionResult::success_with_rows(
+                            format!("Query plan (estimated_cost={})", plan.estimated_cost),
+                            columns,
+                            rows,
+                        )
+                    }
+                    None => ExecutionResult::error(
+                        "EXPLAIN is only supported for SELECT / JOIN queries.".to_string(),
+                    ),
+                }
+            } else {
+                no_database_selected()
+            }
+        }
         Command::SysTables => {
             if let Some(db) = mgr.get_current_database() {
                 let columns = vec!["table_name".to_string(), "columns".to_string()];
@@ -1042,6 +1061,7 @@ fn authorize_api_command(
         | Command::SelectVector { .. }
         | Command::SelectWithGraphVector { .. }
         | Command::FindVector { .. }
+        | Command::Explain { .. }
         | Command::SysTables
         | Command::SysColumns
         | Command::SysGraphs
@@ -1122,6 +1142,7 @@ fn database_override_for_command<'a>(
         | Command::SelectVector { .. }
         | Command::SelectWithGraphVector { .. }
         | Command::FindVector { .. }
+        | Command::Explain { .. }
         | Command::SysTables
         | Command::SysColumns
         | Command::SysGraphs

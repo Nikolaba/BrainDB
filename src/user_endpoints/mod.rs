@@ -439,6 +439,7 @@ pub fn is_allowed_read_only_command(command: &Command) -> bool {
             | Command::SelectVector { .. }
             | Command::SelectWithGraphVector { .. }
             | Command::FindVector { .. }
+            | Command::Explain { .. }
             | Command::SysTables
             | Command::SysColumns
             | Command::SysGraphs
