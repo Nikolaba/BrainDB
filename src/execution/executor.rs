@@ -655,43 +655,21 @@ fn execute_command(
                     Err(e) => return ExecutionResult::error(e),
                 };
 
-                let similar_vectors =
-                    match db.find_similar_vectors(&vector_collection, &target_vec, Some(1)) {
-                        Ok(v) => v,
-                        Err(e) => return ExecutionResult::error(e),
-                    };
+                // Push-down: ask HNSW for a small candidate set, then use adjacency
+                // index + PK lookup instead of full-table scans.
+                const CANDIDATE_K: usize = 16;
+                let similar_vectors = match db.find_similar_vectors(
+                    &vector_collection,
+                    &target_vec,
+                    Some(CANDIDATE_K),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return ExecutionResult::error(e),
+                };
 
                 if similar_vectors.is_empty() {
                     return ExecutionResult::success_with_rows(
                         "0 row(s) returned (no similar vectors found)",
-                        vec![],
-                        vec![],
-                    );
-                }
-
-                let closest_match = similar_vectors[0].1;
-                let closest_id = match &closest_match.row_id {
-                    Some(id) => id.clone(),
-                    None => {
-                        return ExecutionResult::error("Matched vector has no associated row ID")
-                    }
-                };
-
-                let related_nodes =
-                    match db.find_related_nodes(&graph_name, &relationship, &closest_id) {
-                        Ok(nodes) => nodes,
-                        Err(e) => return ExecutionResult::error(e),
-                    };
-
-                let valid_ids: Vec<Value> = related_nodes
-                    .into_iter()
-                    .filter(|(tbl, _)| *tbl == target_table)
-                    .map(|(_, id)| id)
-                    .collect();
-
-                if valid_ids.is_empty() {
-                    return ExecutionResult::success_with_rows(
-                        "0 row(s) returned (no related nodes in target table)",
                         vec![],
                         vec![],
                     );
@@ -702,6 +680,35 @@ fn execute_command(
                     Err(e) => return ExecutionResult::error(e),
                 };
 
+                let mut valid_ids: Vec<Value> = Vec::new();
+                for (_score, entry) in &similar_vectors {
+                    let Some(closest_id) = entry.row_id.as_ref() else {
+                        continue;
+                    };
+                    let related_nodes =
+                        match db.find_related_nodes(&graph_name, &relationship, closest_id) {
+                            Ok(nodes) => nodes,
+                            Err(e) => return ExecutionResult::error(e),
+                        };
+                    for (tbl, id) in related_nodes {
+                        if tbl == target_table && !valid_ids.contains(&id) {
+                            valid_ids.push(id);
+                        }
+                    }
+                    // Early exit once we have matches from the closest useful candidate.
+                    if !valid_ids.is_empty() {
+                        break;
+                    }
+                }
+
+                if valid_ids.is_empty() {
+                    return ExecutionResult::success_with_rows(
+                        "0 row(s) returned (no related nodes in target table)",
+                        vec![],
+                        vec![],
+                    );
+                }
+
                 let columns = table
                     .schema
                     .columns
@@ -709,17 +716,20 @@ fn execute_command(
                     .map(|c| c.name.clone())
                     .collect::<Vec<_>>();
 
-                let rows = table
-                    .rows
-                    .iter()
-                    .filter(|row| {
-                        row.values
-                            .get(0)
-                            .map(|id| valid_ids.contains(id))
-                            .unwrap_or(false)
-                    })
-                    .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
-                    .collect::<Vec<Vec<String>>>();
+                // Push-down: resolve target rows via PK index (O(|ids|)) not O(N) scan.
+                let mut rows = Vec::with_capacity(valid_ids.len());
+                for id in &valid_ids {
+                    if let Some(row_idx) = table.lookup_by_pk(id) {
+                        if let Some(row) = table.rows.get(row_idx) {
+                            rows.push(
+                                row.values
+                                    .iter()
+                                    .map(|v| format!("{:?}", v))
+                                    .collect::<Vec<_>>(),
+                            );
+                        }
+                    }
+                }
 
                 ExecutionResult::success_with_rows(
                     format!("{} row(s) returned", rows.len()),

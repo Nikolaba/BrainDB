@@ -34,6 +34,16 @@ pub enum PlanStep {
     Project {
         columns: Vec<String>,
     },
+    /// Nested vector→graph→table pipeline with early filtering.
+    NestedVectorGraph {
+        target_table: String,
+        graph_name: String,
+        relationship: String,
+        vector_collection: String,
+    },
+    PushDownFilter {
+        description: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +172,43 @@ pub fn plan_query(db: &Database, command: &Command) -> Option<QueryPlan> {
                 summary,
             })
         }
+        Command::SelectWithGraphVector {
+            target_table,
+            graph_name,
+            relationship,
+            vector_collection,
+            ..
+        } => {
+            let table = db.get_table(target_table).ok()?;
+            let steps = vec![
+                PlanStep::NestedVectorGraph {
+                    target_table: target_table.clone(),
+                    graph_name: graph_name.clone(),
+                    relationship: relationship.clone(),
+                    vector_collection: vector_collection.clone(),
+                },
+                PlanStep::PushDownFilter {
+                    description: format!(
+                        "HNSW top-k → adjacency({graph_name}.{relationship}) → PK lookup on {target_table}"
+                    ),
+                },
+                PlanStep::Project {
+                    columns: table
+                        .schema
+                        .columns
+                        .iter()
+                        .map(|c| c.name.clone())
+                        .collect(),
+                },
+            ];
+            let cost = 16 + 1; // HNSW candidates + adjacency/PK
+            let summary = format_plan_tree(&steps, cost);
+            Some(QueryPlan {
+                steps,
+                estimated_cost: cost,
+                summary,
+            })
+        }
         _ => None,
     }
 }
@@ -211,6 +258,17 @@ pub fn format_plan_tree(steps: &[PlanStep], cost: usize) -> String {
             PlanStep::Project { columns } => {
                 format!("{prefix}Project([{}])", columns.join(", "))
             }
+            PlanStep::NestedVectorGraph {
+                target_table,
+                graph_name,
+                relationship,
+                vector_collection,
+            } => format!(
+                "{prefix}NestedVectorGraph(vec={vector_collection} → graph={graph_name}.{relationship} → {target_table}) (cost: {cost})"
+            ),
+            PlanStep::PushDownFilter { description } => {
+                format!("{prefix}PushDownFilter({description})")
+            }
         };
         lines.push(line);
     }
@@ -251,6 +309,18 @@ pub fn explain_to_rows(plan: &QueryPlan) -> (Vec<String>, Vec<Vec<String>>) {
             ),
             PlanStep::Filter { predicate } => ("Filter".to_string(), predicate.clone()),
             PlanStep::Project { columns } => ("Project".to_string(), columns.join(", ")),
+            PlanStep::NestedVectorGraph {
+                target_table,
+                graph_name,
+                relationship,
+                vector_collection,
+            } => (
+                "NestedVectorGraph".to_string(),
+                format!("{vector_collection} → {graph_name}.{relationship} → {target_table}"),
+            ),
+            PlanStep::PushDownFilter { description } => {
+                ("PushDownFilter".to_string(), description.clone())
+            }
         };
         let cost = if i == 0 {
             plan.estimated_cost.to_string()
