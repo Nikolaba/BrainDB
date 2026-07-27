@@ -1,7 +1,8 @@
 use actix_web::{web, HttpRequest, HttpResponse, Result};
 use std::sync::Mutex;
 
-use crate::agent::dto::{AgentQuery, AgentResponse, CreateSessionResponse};
+use crate::agent::dto::{AgentQuery, AgentResponse, CreateSessionResponse, ExperiencePayload, StoreResult};
+use crate::agent::experience::store_experience;
 use crate::agent::service::execute_agent_query;
 use crate::agent::session::SessionManager;
 use crate::api::dto::ApiMessageResponse;
@@ -61,6 +62,37 @@ pub async fn agent_query(
     let mut session_mgr = sessions.lock().unwrap();
     match execute_agent_query(&mut mgr, &mut session_mgr, body.into_inner()) {
         Ok(response) => Ok(HttpResponse::Ok().json(response)),
+        Err(err) => Ok(agent_error_response(err)),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/agent/experience",
+    tag = "Agent",
+    security(("bearer_auth" = [])),
+    request_body = ExperiencePayload,
+    responses(
+        (status = 200, description = "Experience stored", body = StoreResult),
+        (status = 400, description = "Store failed", body = ApiMessageResponse),
+        (status = 401, description = "Missing or invalid bearer token", body = ApiMessageResponse),
+        (status = 404, description = "Session not found", body = ApiMessageResponse)
+    )
+)]
+pub async fn store_agent_experience(
+    req: HttpRequest,
+    db_mgr: web::Data<Mutex<DatabaseManager>>,
+    sessions: web::Data<Mutex<SessionManager>>,
+    body: web::Json<ExperiencePayload>,
+) -> Result<HttpResponse> {
+    let mut mgr = db_mgr.lock().unwrap();
+    if let Err(response) = require_api_identity(&req, &mgr) {
+        return Ok(response);
+    }
+
+    let mut session_mgr = sessions.lock().unwrap();
+    match store_experience(&mut mgr, &mut session_mgr, body.into_inner()) {
+        Ok(result) => Ok(HttpResponse::Ok().json(result)),
         Err(err) => Ok(agent_error_response(err)),
     }
 }

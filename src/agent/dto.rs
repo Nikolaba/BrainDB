@@ -12,6 +12,10 @@ pub type SessionId = String;
 /// Opaque memory / row pointer used in working memory.
 pub type MemoryId = Value;
 
+pub const AGENT_EXPERIENCES_TABLE: &str = "agent.experiences";
+pub const AGENT_EXPERIENCES_VECTOR: &str = "agent.experiences";
+pub const AGENT_EXPERIENCES_GRAPH: &str = "agent.memory_links";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 #[serde(rename_all = "PascalCase")]
 pub enum Intent {
@@ -223,20 +227,22 @@ pub struct AgentResponse {
     pub suggested_actions: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct ExperiencePayload {
     pub session_id: SessionId,
     pub event_type: String,
     pub content: JsonValue,
     pub emotional_tag: EmotionalState,
     pub vector_embedding: Option<Vec<f32>>,
-    pub related_entities: Vec<(String, Value)>,
+    /// Pairs of `(table_name, row_id)` — `row_id` accepts plain JSON numbers/strings.
+    pub related_entities: Vec<(String, JsonValue)>,
     #[serde(default)]
     pub database: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct StoreResult {
+    #[schema(value_type = Object)]
     pub id: Value,
     pub table: String,
     pub vector_stored: bool,

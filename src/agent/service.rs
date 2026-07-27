@@ -33,10 +33,7 @@ impl AgentInterface for AgentRuntime<'_> {
         &mut self,
         experience: crate::agent::dto::ExperiencePayload,
     ) -> Result<crate::agent::dto::StoreResult, AgentError> {
-        let _ = experience;
-        Err(AgentError::Execution(
-            "store_experience not implemented yet — see Task C.4".into(),
-        ))
+        crate::agent::experience::store_experience(self.db_mgr, self.sessions, experience)
     }
 }
 
@@ -542,4 +539,8 @@ fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub(crate) fn unix_ms_public() -> u64 {
+    unix_ms()
 }
