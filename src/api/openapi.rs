@@ -73,7 +73,6 @@ impl Modify for SecurityAddon {
             crate::agent::dto::CreateSessionResponse,
             crate::agent::dto::EmotionalState,
             crate::agent::dto::Intent,
-            crate::agent::dto::QueryPayload,
             crate::agent::dto::AgentQuery,
             crate::agent::dto::MemoryRecord,
             crate::agent::dto::AgentResponse,

@@ -85,7 +85,7 @@ impl EmotionalState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum QueryPayload {
     Sql(String),
     VectorSearch {
@@ -95,7 +95,6 @@ pub enum QueryPayload {
     },
     GraphTraverse {
         graph: String,
-        #[schema(value_type = Object)]
         from_id: Value,
         relationship: String,
         depth: usize,
@@ -113,6 +112,9 @@ pub struct AgentQuery {
     pub emotional_state: EmotionalState,
     pub attention_focus: Vec<String>,
     pub context: Option<SessionId>,
+    /// See docs/agent_api.md — Sql | VectorSearch | GraphTraverse | Nested.
+    /// Not expanded in OpenAPI because Nested is recursive.
+    #[schema(value_type = Object)]
     pub payload: QueryPayload,
     /// Optional database override (defaults to session / current DB).
     #[serde(default)]
