@@ -1,4 +1,4 @@
-use BrainDB_NEW::core::value::DataType;
+use BrainDB_NEW::core::value::{DataType, Value};
 use BrainDB_NEW::database::manager::DatabaseManager;
 use BrainDB_NEW::database::state::Database;
 use BrainDB_NEW::execution::executor::execute_sql;
@@ -84,4 +84,82 @@ fn parser_top_and_limit() {
         } => {}
         _ => panic!("expected LIMIT 5"),
     }
+}
+
+#[test]
+fn date_datetime_create_insert_filter() {
+    let mut mgr = DatabaseManager::new();
+    let mut db = Database::new("dates".into());
+    db.create_table_no_wal(
+        "events.logs".into(),
+        TableSchema {
+            name: "events.logs".into(),
+            columns: vec![
+                Column {
+                    name: "id".into(),
+                    data_type: DataType::Int,
+                    is_primary_key: true,
+                },
+                Column {
+                    name: "created_at".into(),
+                    data_type: DataType::Datetime,
+                    is_primary_key: false,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    db.insert_row_no_wal(
+        "events.logs",
+        vec!["1".into(), "2024-06-15 14:30:00".into()],
+    )
+    .unwrap();
+    db.insert_row_no_wal(
+        "events.logs",
+        vec!["2".into(), "2023-01-01 00:00:00".into()],
+    )
+    .unwrap();
+    mgr.databases.insert("dates".into(), db);
+    mgr.config.current_database = "dates".into();
+
+    let result = execute_sql(
+        &mut mgr,
+        "SELECT * FROM events.logs WHERE created_at > '2024-01-01'",
+    );
+    assert!(result.success, "{}", result.message);
+    assert_eq!(result.rows.as_ref().unwrap().len(), 1);
+}
+
+#[test]
+fn date_snapshot_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dates.mdf");
+    let path_str = path.to_string_lossy().to_string();
+
+    let mut db = Database::new("snapdates".into());
+    db.create_table_no_wal(
+        "t.d".into(),
+        TableSchema {
+            name: "t.d".into(),
+            columns: vec![
+                Column {
+                    name: "id".into(),
+                    data_type: DataType::Int,
+                    is_primary_key: true,
+                },
+                Column {
+                    name: "datum".into(),
+                    data_type: DataType::Date,
+                    is_primary_key: false,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    db.insert_row_no_wal("t.d", vec!["1".into(), "2024-06-15".into()])
+        .unwrap();
+    db.save_to_file(&path_str).unwrap();
+    let loaded = Database::load_from_file(&path_str).unwrap();
+    let row = &loaded.get_table("t.d").unwrap().rows[0];
+    assert_eq!(row.values[1], Value::Date("2024-06-15".into()));
 }
