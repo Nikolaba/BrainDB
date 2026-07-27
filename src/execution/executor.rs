@@ -13,7 +13,6 @@ use crate::execution::result::ExecutionResult;
 use crate::graph::model::Edge;
 use crate::memory::build_account_memory_runtime_rows;
 use crate::parser::{self, Command, JoinType};
-use crate::table::model::Row;
 use crate::vector::vectorizer::{ImageVectorizer, StubVectorizer};
 
 #[derive(Debug, Clone)]
@@ -395,31 +394,75 @@ fn execute_command(
                             .iter()
                             .map(|c| c.name.clone())
                             .collect::<Vec<_>>();
-                        let mut filtered_rows: Vec<&Row> = table.rows.iter().collect();
+                        let rows = if let Some(where_cond) = &where_clause {
+                            let col_idx = table.schema.columns.iter().position(|c| {
+                                c.name.eq_ignore_ascii_case(&where_cond.column)
+                            });
 
-                        if let Some(where_cond) = &where_clause {
-                            if let Some(col_idx) = table
-                                .schema
-                                .columns
-                                .iter()
-                                .position(|c| c.name.eq_ignore_ascii_case(&where_cond.column))
-                            {
-                                let col_type = &table.schema.columns[col_idx].data_type;
-                                let target_value = Value::from_string(&where_cond.value, col_type);
+                            match col_idx {
+                                Some(col_idx) => {
+                                    let col_type = &table.schema.columns[col_idx].data_type;
+                                    let target_value =
+                                        Value::from_string(&where_cond.value, col_type);
+                                    let pk_idx = table.pk_column_index();
 
-                                filtered_rows.retain(|row| {
-                                    row.values
-                                        .get(col_idx)
-                                        .map(|val| val.compare(&where_cond.operator, &target_value))
-                                        .unwrap_or(false)
-                                });
+                                    // O(1) path: equality on the PK column.
+                                    if where_cond.operator == "=" && col_idx == pk_idx {
+                                        if let Some(row_idx) = table.lookup_by_pk(&target_value) {
+                                            table
+                                                .rows
+                                                .get(row_idx)
+                                                .map(|row| {
+                                                    vec![row
+                                                        .values
+                                                        .iter()
+                                                        .map(|v| format!("{:?}", v))
+                                                        .collect::<Vec<_>>()]
+                                                })
+                                                .unwrap_or_default()
+                                        } else {
+                                            vec![]
+                                        }
+                                    } else {
+                                        table
+                                            .rows
+                                            .iter()
+                                            .filter(|row| {
+                                                row.values
+                                                    .get(col_idx)
+                                                    .map(|val| {
+                                                        val.compare(
+                                                            &where_cond.operator,
+                                                            &target_value,
+                                                        )
+                                                    })
+                                                    .unwrap_or(false)
+                                            })
+                                            .map(|row| {
+                                                row.values
+                                                    .iter()
+                                                    .map(|v| format!("{:?}", v))
+                                                    .collect()
+                                            })
+                                            .collect()
+                                    }
+                                }
+                                None => table
+                                    .rows
+                                    .iter()
+                                    .map(|row| {
+                                        row.values.iter().map(|v| format!("{:?}", v)).collect()
+                                    })
+                                    .collect(),
                             }
-                        }
+                        } else {
+                            table
+                                .rows
+                                .iter()
+                                .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
+                                .collect::<Vec<Vec<String>>>()
+                        };
 
-                        let rows = filtered_rows
-                            .iter()
-                            .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
-                            .collect::<Vec<Vec<String>>>();
                         ExecutionResult::success_with_rows(
                             format!("{} row(s) returned", rows.len()),
                             columns,

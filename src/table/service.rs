@@ -17,6 +17,13 @@ impl Database {
         }
     }
 
+    /// Rebuild runtime indexes after snapshot load (serde skips them).
+    pub fn rebuild_runtime_indexes(&mut self) {
+        for table in self.tables.values_mut() {
+            table.rebuild_pk_index();
+        }
+    }
+
     pub fn create_table(&mut self, name: String, schema: TableSchema) -> Result<(), String> {
         let schema_json = serde_json::to_string(&schema)
             .map_err(|e| format!("Failed to serialise schema: {}", e))?;
@@ -71,6 +78,8 @@ impl Database {
         }
 
         table.rows.push(Row { values: row_values });
+        let row_idx = table.rows.len() - 1;
+        table.index_inserted_row(row_idx);
         Ok(())
     }
 
@@ -104,6 +113,7 @@ impl Database {
             .get_mut(table_name)
             .ok_or_else(|| format!("Table '{}' not found", table_name))?;
         table.rows.clear();
+        table.pk_index.clear();
         Ok(())
     }
 
@@ -155,8 +165,11 @@ impl Database {
                     true
                 }
             });
+            // Row indices change after retain — rebuild PK map.
+            table.rebuild_pk_index();
         } else {
             table.rows.clear();
+            table.pk_index.clear();
         }
 
         Ok(initial_len - table.rows.len())
@@ -179,6 +192,7 @@ impl Database {
         table_name: &str,
         row_id: &Value,
     ) -> Result<(), String> {
+        // Prefer ephemeral WAL-replay index when present (legacy path).
         if let Some(ref index) = self.pk_index {
             let exists = index
                 .get(table_name)
@@ -195,12 +209,7 @@ impl Database {
         }
 
         let table = self.get_table(table_name)?;
-        let id_col_idx = 0;
-        let exists = table
-            .rows
-            .iter()
-            .any(|row| row.values.get(id_col_idx) == Some(row_id));
-        if exists {
+        if table.lookup_by_pk(row_id).is_some() {
             Ok(())
         } else {
             Err(format!(

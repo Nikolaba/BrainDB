@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::auth::model::DatabaseRole;
 use crate::memory::{MemoryTaskContext, MemoryTaskFocus};
 use regex::Regex;
@@ -6,6 +8,22 @@ use crate::core::value::DataType;
 use crate::parser::ast::{Command, JoinCondition, JoinType, WhereCondition};
 use crate::programmability::model::Parameter;
 use crate::table::model::{Column, TableSchema};
+
+static SELECT_JOIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+(inner|left|right)\s+join\s+([a-zA-Z0-9_.]+)\s+on\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+});
+static SELECT_GRAPH_VECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+where\s+graph\s+([a-zA-Z0-9_.]+)\.([a-zA-Z0-9_]+)\s+in\s*\(\s*find\s+vector\s+([a-zA-Z0-9_.]+)\s+similar\s+to\s+'([^']+)'\s*\)$").unwrap()
+});
+static SELECT_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+});
+static SELECT_GRAPH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^select\s+\*\s+from\s+graph\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+});
+static SELECT_VECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^select\s+\*\s+from\s+vector\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+});
 
 pub fn parse_command(input: &str) -> Command {
     let input = input.trim();
@@ -61,6 +79,13 @@ pub fn parse_command(input: &str) -> Command {
     }
     if input.eq_ignore_ascii_case("select * from sys.files") {
         return Command::SysFiles;
+    }
+
+    // Fast path for SELECT — avoid compiling dozens of unrelated regexes per query.
+    if input.len() >= 6 && input[..6].eq_ignore_ascii_case("select") {
+        if let Some(cmd) = try_parse_select(input) {
+            return cmd;
+        }
     }
 
     let create_db_regex =
@@ -522,4 +547,66 @@ fn parse_data_type(type_str: &str) -> DataType {
     } else {
         DataType::Varchar(255)
     }
+}
+
+fn try_parse_select(input: &str) -> Option<Command> {
+    if let Some(captures) = SELECT_JOIN_RE.captures(input) {
+        let left_table = captures.get(1).unwrap().as_str().to_string();
+        let join_type_str = captures.get(2).unwrap().as_str().to_lowercase();
+        let right_table = captures.get(3).unwrap().as_str().to_string();
+        let left_column = captures.get(4).unwrap().as_str().to_string();
+        let right_column = captures.get(5).unwrap().as_str().to_string();
+        let where_str = captures.get(6).map(|m| m.as_str());
+
+        let join_type = match join_type_str.as_str() {
+            "inner" => JoinType::Inner,
+            "left" => JoinType::Left,
+            "right" => JoinType::Right,
+            _ => JoinType::Inner,
+        };
+
+        return Some(Command::SelectJoin {
+            left_table,
+            right_table,
+            join_type,
+            join_condition: JoinCondition {
+                left_column,
+                right_column,
+            },
+            where_clause: where_str.map(parse_where_clause),
+        });
+    }
+
+    if let Some(captures) = SELECT_GRAPH_VECTOR_RE.captures(input) {
+        return Some(Command::SelectWithGraphVector {
+            target_table: captures.get(1).unwrap().as_str().to_string(),
+            graph_name: captures.get(2).unwrap().as_str().to_string(),
+            relationship: captures.get(3).unwrap().as_str().to_string(),
+            vector_collection: captures.get(4).unwrap().as_str().to_string(),
+            image_path: captures.get(5).unwrap().as_str().to_string(),
+        });
+    }
+
+    if let Some(captures) = SELECT_GRAPH_RE.captures(input) {
+        return Some(Command::SelectGraph {
+            name: captures.get(1).unwrap().as_str().to_string(),
+            where_clause: captures.get(2).map(|m| parse_where_clause(m.as_str())),
+        });
+    }
+
+    if let Some(captures) = SELECT_VECTOR_RE.captures(input) {
+        return Some(Command::SelectVector {
+            name: captures.get(1).unwrap().as_str().to_string(),
+            where_clause: captures.get(2).map(|m| parse_where_clause(m.as_str())),
+        });
+    }
+
+    if let Some(captures) = SELECT_TABLE_RE.captures(input) {
+        return Some(Command::SelectTable {
+            name: captures.get(1).unwrap().as_str().to_string(),
+            where_clause: captures.get(2).map(|m| parse_where_clause(m.as_str())),
+        });
+    }
+
+    None
 }
