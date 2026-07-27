@@ -2,26 +2,48 @@
 
 Engleska verzija: `README_EN.md`
 
-BrainDB_NEW je lokalni Rust database engine sa CLI režimom rada, web UI + JSON API pristupom, zasebnim TCP application listener-om, zasebnim listener-om za generated user endpoint-e, auth/grant modelom po bazi i opcionalnim TLS-om za web i generated-endpoint listener-e.
+BrainDB_NEW je lokalni Rust hybrid database engine (relational + graph + vector) sa CLI-jem, web UI + JSON API-jem, TCP application listener-om, generated user endpoint-ima, JWT/auth modelom po bazi, Agent API-jem za kognitivne agente i MVP distributed slojem (Raft / replicas / sharding).
+
+## Trenutno stanje (šta je urađeno)
+
+Rad je organizovan u faze. Ukratko:
+
+| Faza | Status | Šta |
+|------|--------|-----|
+| **0+1** | urađeno | WAL correctness, startup/replay performance |
+| **2** | urađeno | PK index, graph adjacency index, HNSW vector index, binary compressed snapshot (`.mdb`) |
+| **B** | urađeno | query planner, `EXPLAIN`, ScanStrategy, hash join, predicate push-down |
+| **C** | urađeno | Agent API (`session` / `query` / `experience`), emotional filter, OpenAPI |
+| **D** | urađeno (MVP) | Raft, snapshot transfer, read replicas, hash sharding, `/api/health` |
+| **SQL feat** | urađeno | `TOP`/`LIMIT`, `DATE`/`DATETIME`, `CAST`, SELECT expressions, date/string funkcije, aritmetika |
+| **Memory** | osnova | working memory, retrieval scoring, confidence gate, schema+delta model |
+
+Detalji po fazama ispod; stariji admin/UI/auth sloj i dalje važi.
 
 ## Glavne mogućnosti
 
-- SQL-like parser i execution layer
-- tabele, graph edge kolekcije i vector kolekcije
+- SQL-like parser i execution layer (expressions, `CAST`, funkcije, `TOP`/`LIMIT`)
+- tabele sa PK index-om (O(1) lookup po primary key)
+- graph edge kolekcije sa adjacency index-om
+- vector kolekcije sa HNSW similarity index-om (`hnsw_rs`)
+- query planner + `EXPLAIN` (CLI / HTTP `/api/explain` / Web Studio)
+- hash join za veće tabele; index-aware `ScanStrategy`
 - procedure i funkcije
-- snapshot + WAL persistence
-- JWT auth za HTTP API
-- TCP login/session pristup za aplikacije
-- web admin UX iz `Object Explorer > Security > Users`
-- generated read-only endpoint-i sa `JSON` / `XML` / `Protobuf` izlazom
+- snapshot + WAL persistence (legacy `.mdf` JSON + novi komprimovani `.mdb`)
+- JWT auth za HTTP API; TCP login/session za aplikacije
+- web admin UX (`Object Explorer > Security > Users`, Endpoints, Terminal)
+- generated read-only endpoint-i (`JSON` / `XML` / `Protobuf`)
+- Agent API za session / recall / experience storage
+- distributed MVP: Raft command replication, snapshot transfer, read replicas, sharding, health
 
 ## Tehnologije
 
 - Rust 2021
-- `actix-web`, `actix-files`, `actix-cors`
-- `tokio`
-- `rustls`
-- `serde`, `serde_json`, `regex`
+- `actix-web`, `actix-files`, `actix-cors`, `utoipa` / Swagger UI
+- `tokio`, `rustls`
+- `serde`, `serde_json`, `bincode`, `zstd`
+- `hnsw_rs`, `chrono`, `argon2`, `jsonwebtoken`
+- `quick-xml`, `prost`
 - plain `HTML/CSS/JS` frontend bez build step-a
 
 ## Brzi start
@@ -32,8 +54,6 @@ BrainDB_NEW je lokalni Rust database engine sa CLI režimom rada, web UI + JSON 
 cargo run
 ```
 
-Pokreće lokalni CLI shell.
-
 ### 2. Web mode
 
 ```bash
@@ -41,15 +61,21 @@ cargo run -- --web
 ```
 
 Pokreće:
-- web listener definisan u `brain_config.json`
-- opcioni TCP application listener ako je uključen
-- opcioni generated-endpoint listener ako je uključen
+- web listener iz `brain_config.json`
+- opcioni TCP application listener
+- opcioni generated-endpoint listener
+
+### 3. AGIBrain seed (opciono)
+
+```text
+run 'scripts/setup_agibrain.bql'
+```
+
+Kreira `AGIBrain` bazu sa agent tabelama, graph edge-om i vector kolekcijama.
 
 ## Konfiguracija
 
-Glavni runtime config je `brain_config.json`.
-
-Za čist setup koristi `brain_config.example.json` kao polaznu osnovu i napravi lokalni `brain_config.json`.
+Glavni runtime config je `brain_config.json`. Za čist setup kopiraj `brain_config.example.json`.
 
 Preporučena lokalna `server` sekcija:
 
@@ -74,31 +100,16 @@ Preporučena lokalna `server` sekcija:
 }
 ```
 
-Napomena:
-- `14330` je praktičniji lokalni TCP port jer je `1433` često zauzet od SQL Server-a.
-- kada je `https_enabled = false`, web/UI/API rade preko običnog HTTP-a na istom host/port-u.
-- kada je `https_enabled = true`, `full_test.ps1` i klijenti treba da koriste HTTPS URL.
-- generated endpoint-i koriste poseban listener/port i zaseban `generated_user_endpoints` blok.
-
-## Lokalni HTTPS/TLS
-
-Server očekuje PEM fajlove:
-- `certs/localhost.crt`
-- `certs/localhost.key`
-
-Ako je `https_enabled = true`, web/UI/API rade preko:
-- `https://127.0.0.1:8080`
-- ili `https://localhost:8080`
-
-Ako je `https_enabled = false`, koristi se HTTP fallback na istom host/port-u.
+Napomene:
+- `14330` je praktičniji lokalni TCP port (`1433` često zauzima SQL Server).
+- `https_enabled = false` → HTTP na istom host/port-u.
+- generated endpoint-i imaju zaseban listener (`generated_user_endpoints`).
 
 ## Prvi login
 
-Postoje dva načina:
-
 ### Web bootstrap
 
-Ako nema nijednog login-a, prvi admin nalog može da se kreira iz web UI-ja.
+Ako nema login-a, prvi admin se kreira iz web UI-ja.
 
 ### CLI bootstrap
 
@@ -109,9 +120,9 @@ alter login admin enable tcp
 grant owner on database master to admin
 ```
 
-`owner` nad bazom `master` praktično predstavlja server-admin nivo za remote `CREATE DATABASE` i web admin rute.
+`owner` na `master` daje server-admin nivo za remote `CREATE DATABASE` i web admin rute.
 
-## HTTP login
+## HTTP auth
 
 ```http
 POST /api/auth/login
@@ -120,63 +131,70 @@ Content-Type: application/json
 {"username":"admin","password":"Secret123"}
 ```
 
-Odgovor vraća JWT token koji se koristi kao:
+Token:
 
 ```http
 Authorization: Bearer <token>
 ```
 
-## Swagger / API docs
+Swagger UI: `/api/docs/` · OpenAPI JSON: `/api/openapi.json`
 
-Swagger UI je dostupan na:
+## Agent API (faza C)
 
-```text
-/api/docs/
+Language-agnostic HTTP API za agente koji koriste BrainDB kao long-term memory.
+
+| Method | Path | Svrha |
+|--------|------|-------|
+| `POST` | `/api/agent/session` | kreira session |
+| `POST` | `/api/agent/query` | recall / explore (emotional filter + working memory) |
+| `POST` | `/api/agent/experience` | store lived experience |
+
+Neaktivne sesije se brišu posle **30 min**. Pun opis: [`docs/agent_api.md`](docs/agent_api.md).
+
+## Distributed sloj (faza D)
+
+Sedi iznad lokalnog WAL/snapshot-a; lokalna durability ostaje ista.
+
+| Modul | Uloga |
+|-------|-------|
+| `distributed/raft.rs` | leader election, AppendEntries, quorum commit |
+| `distributed/snapshot_transfer.rs` | InstallSnapshot chunk streaming |
+| `distributed/read_replica.rs` | QueryRouter — writes→leader, reads→followers |
+| `distributed/shard.rs` | hash sharding `hash(pk) % N` (single-shard SQL MVP) |
+| `distributed/health.rs` | heartbeats + `GET /api/health` |
+
+Detalji: [`docs/distributed.md`](docs/distributed.md).
+
+## Query planner (faza B)
+
+```sql
+EXPLAIN SELECT * FROM users.accounts WHERE id = 1
 ```
 
-OpenAPI JSON dokument je dostupan na:
+Ili HTTP:
 
-```text
-/api/openapi.json
+```http
+POST /api/explain
 ```
+
+Planner bira `ScanStrategy` (PK lookup vs full scan), join strategiju (hash join za veće tabele) i radi predicate push-down za nested vector/graph putanje. Web Studio prikazuje plan vizuelno.
+
+## Indeksi i storage (faza 2)
+
+- **tabele:** `pk_index` → O(1) `SELECT` po primary key
+- **graph:** adjacency index za traversal
+- **vector:** HNSW index za similarity search
+- **snapshot:** binary + zstd kompresija u `.mdb` (legacy `.mdf` i dalje podržan za load)
 
 ## TCP application pristup
 
-TCP listener je tipično na:
-
-```text
-127.0.0.1:14330
-```
-
-Protokol je JSON po liniji.
-
-### Login primer
+Tipično `127.0.0.1:14330`, JSON po liniji.
 
 ```json
 {"action":"login","username":"admin","password":"Secret123"}
-```
-
-### Lista baza
-
-```json
 {"action":"list_databases"}
-```
-
-### Promena baze u sesiji
-
-```json
 {"action":"use_database","database":"master"}
-```
-
-### SQL execution
-
-```json
 {"action":"execute","sql":"select * from users.accounts"}
-```
-
-### Save
-
-```json
 {"action":"save","database":"master"}
 ```
 
@@ -196,24 +214,31 @@ use database demo
 ```sql
 create login nikola with password 'Secret123'
 alter login nikola enable api
-alter login nikola disable api
 alter login nikola enable tcp
-alter login nikola disable tcp
 grant read on database master to nikola
 grant write on database master to nikola
 grant owner on database master to nikola
 ```
 
-### Tabele
+### Tabele + noviji SQL
 
 ```sql
-create table users.accounts (id int, name nvarchar(50), age int)
-insert into users.accounts values (1, 'John', 25)
-select * from users.accounts
+create table users.accounts (id int, name nvarchar(50), age int, created_at datetime)
+insert into users.accounts values (1, 'John', 25, '2024-06-15 14:30:00')
+
+select top 10 * from users.accounts where age > 20
+select * from users.accounts limit 5
+select cast(age as float) from users.accounts
+select age * 2 + 1 from users.accounts
+select upper(name), year(created_at), now() from users.accounts
+explain select * from users.accounts where id = 1
+
 delete from users.accounts where id = 1
 truncate table users.accounts
 drop table users.accounts
 ```
+
+Podržane SELECT funkcije (između ostalog): `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE`, `SECOND`, `NOW`, `LEN`/`LENGTH`, `UPPER`, `LOWER`, aritmetika `+ - * /`, `CAST(... AS ...)`.
 
 ### Graph
 
@@ -223,10 +248,8 @@ insert into graph social.relationships (users.accounts, 1, 'knows', users.accoun
 select * from graph social.relationships
 ```
 
-Bitno:
-- BrainDB trenutno podržava graph edge kolekcije.
-- "Node"-ovi su redovi iz tabela koje edge-ovi referenciraju.
-- broj node-ova u explorer-u i `sys.graphs` računa se kao broj jedinstvenih `from` / `to` endpoint-a iz edge-ova.
+- podržane su graph edge kolekcije; "node"-ovi su redovi tabela koje edge-ovi referenciraju
+- broj node-ova u explorer-u / `sys.graphs` = unique `from`/`to` endpoint-i
 
 ### Vector
 
@@ -237,9 +260,9 @@ select * from vector embeddings.user_vectors
 find vector embeddings.user_vectors similar to 'C:/images/target.jpg'
 ```
 
-Napomena: dimenzija vector kolekcije dolazi iz database vectorization konfiguracije. U ručnim insertima broj elemenata mora da odgovara dimenziji kolekcije.
+Dimenzija kolekcije dolazi iz database vectorization konfiguracije; ručni insert mora da je poklapa.
 
-### Procedure i funkcije
+### Procedure
 
 ```sql
 create procedure utils.seed_user (id int, name nvarchar(50)) as begin
@@ -262,133 +285,119 @@ select * from sys.vectors
 
 ## Web admin UI
 
-User management u web UI-ju je organizovan kao SSMS-style explorer tok:
+SSMS-style explorer:
 
-- `Object Explorer > Security > Users`
-- `Object Explorer > Security > Settings` za generated-endpoint listener host/port/TLS
-- `Object Explorer > Endpoints > <baza> > <endpoint>` za pregled, edit, delete i `Copy URL`
-- desni klik na `Users` za `Add new user`
-- klik ili desni klik na korisnika za edit password/API/TCP/Python/PowerShell/endpoint-authoring/grant prava
-- desni klik na bazu za `Properties` i `Drop`
-- desni klik na tabelu za `Properties`, `Select Top 100` i `Edit Top 50`
-- query editor ima `Convert to Endpoint` tok koji detektuje `@param` placeholder-e i `DECLARE @x TYPE` linije
+- `Object Explorer > Security > Users` / `Settings`
+- `Object Explorer > Endpoints > <baza> > <endpoint>`
+- desni klik: Add user, Properties, Drop, Select Top 100, Edit Top 50
+- query editor: `Convert to Endpoint`, `EXPLAIN` vizualizacija, `Save Query` (`.bql`, ili `Ctrl+S`)
+- `Help` → BrainDB Help + API Docs; `Terminal` → multi-runtime terminal
 
-## Generated user endpoint-i
+### Generated user endpoint-i
 
-- endpoint-i se registruju iz query editora preko `Convert to Endpoint`
-- v1 podržava samo read-only `SELECT` i system catalog query varijante
-- endpoint poziv koristi isti JWT Bearer auth model kao glavni API
-- listener je odvojen od admin/web listener-a i izlaže samo generated endpoint surface
-- output format može da bude `JSON` (default), `XML` ili `Protobuf`
-- format se bira preko `?format=json|xml|protobuf`, a podržan je i `Accept` header
-
-Primer query template-a:
-
-```sql
-declare @id int
-select * from users.accounts where id = @id
-```
-
-Primer public poziva nakon kreiranja endpoint-a:
+- registracija iz query editora (`Convert to Endpoint`)
+- v1: read-only `SELECT` / catalog query
+- JWT Bearer auth; odvojen listener
+- `?format=json|xml|protobuf` ili `Accept` header
 
 ```http
 GET /endpoints/account-by-id?id=1&format=json
 Authorization: Bearer <token>
 ```
 
-Napomena za roadmap:
-- `INSERT` / write endpoint-i nisu deo v1
-- procedure/funkcije nisu deo v1, ali su planirane za narednu fazu
-- puni `DECLARE @var` parser support nije deo v1; trenutni flow koristi metadata-driven parametre
-- `Help` dugme je dropdown koji otvara `BrainDB Help` i `API Docs` u novom tabu
-- `Terminal` dugme u header-u otvara multi-runtime web terminal u novom tabu
+### Web terminal runtimes
 
-UI podržava:
-- bootstrap prvog admin korisnika
-- pregled postojećih login-a
-- uključivanje `API`, `TCP`, `Python` i `PowerShell` pristupa
-- dodelu `read` / `write` / `owner` rola po bazi
-
-U web terminal-u možeš da biraš runtime:
-
-- `BrainDB` za database komande i `.bql` skripte
-- `Python` za jednu stateless Python komandu po request-u
-- `PowerShell` za jednu stateless PowerShell komandu po request-u
-
-`Python` i `PowerShell` zahtevaju da odgovarajući checkbox bude uključen na korisniku.
-
-U `BrainDB` runtime-u možeš da izvršavaš i:
-
-```text
-run 'C:\path\to\script.bql'
-```
-
-## Smoke test skripta
-
-Repo sadrži `full_test.ps1` za end-to-end proveru API toka.
-
-Primer:
-
-```powershell
-.\full_test.ps1
-```
-
-Ili sa parametrima:
-
-```powershell
-.\full_test.ps1 -Username admin -Password Secret123 -SaveToStorage
-```
-
-Skripta sada:
-- automatski određuje `http` ili `https` iz `brain_config.json` ako `-BaseUrl` nije prosleđen
-- proverava da login ima server-admin pristup pre `CREATE DATABASE`
-- kreira bazu, tabele, graph edge kolekciju i vector kolekciju
-- automatski čita vector dimenziju kolekcije i generiše kompatibilne test vektore
-- radi sistemske katalog provere i opciono `loadToStorage`
-
-## `.bql` query fajlovi
-
-Web query editor sada može da sačuva trenutni upit kao `.bql` fajl (`Brain Query Language`):
-
-- klik na `Save Query`
-- ili `Ctrl+S` dok je fokus u editoru
+- `BrainDB` — SQL / `.bql` (`run 'C:\path\to\script.bql'`)
+- `Python` / `PowerShell` — jedna stateless komanda po request-u (zahtevaju checkbox na login-u)
 
 ## Persistence
 
-BrainDB koristi:
-- `brain_config.json` za registry i server/auth config
-- `.mdf` snapshot fajlove
-- `.wal` write-ahead log fajlove
+- `brain_config.json` — registry + server/auth
+- `.mdf` — legacy JSON snapshot
+- `.mdb` — binary + zstd compressed snapshot
+- `.wal` — write-ahead log
 
 `loadToStorage` i graceful shutdown čuvaju stanje na disk.
 
-## Testovi
+## Testovi i bench
 
-Integration testovi koriste izolovane konfiguracije i ne bi trebalo da prepisuju lokalni `brain_config.json`.
+Integration testovi koriste izolovane konfiguracije i ne prepisuju lokalni `brain_config.json`.
+
+```bash
+# SQL / execution
+cargo test --test sql_features
+cargo test --test parser_execution
+cargo test --test faza_b_planner
+cargo test --test faza_b_scan_strategy
+cargo test --test faza_b_hash_join
+cargo test --test faza_b_pushdown
+
+# indeksi / snapshot
+cargo test --test faza2_pk_index
+cargo test --test faza2_graph_index
+cargo test --test faza2_hnsw
+cargo test --test faza2_snapshot
+cargo test --test faza0_correctness
+
+# agent + distributed
+cargo test --test faza_c_session
+cargo test --test faza_c_query
+cargo test --test faza_c_experience
+cargo test --test faza_d_raft
+cargo test --test faza_d_snapshot
+cargo test --test faza_d_read_replica
+cargo test --test faza_d_shard
+cargo test --test faza_d_health
+
+# benches
+cargo bench --bench startup
+cargo bench --bench wal_replay
+```
+
+E2E smoke: `.\full_test.ps1` (opciono `-Username`, `-Password`, `-SaveToStorage`).
 
 ## Struktura repoa
 
-- `src/` backend kod
-- `web/` frontend
-- `.docs/` detaljna projektna dokumentacija
-- `.cursor/rules/` projektna AI pravila
-- `tests/` integration testovi
+```text
+src/
+  access/          TCP application protocol
+  agent/           Agent API (session, query, experience)
+  api/             HTTP routes + handlers + OpenAPI
+  auth/            login, JWT, grants
+  distributed/     Raft, replicas, shard, health
+  execution/       executor, planner, expr eval
+  graph/           edge collections + adjacency
+  memory/          working memory, scoring, schema+delta
+  parser/          SQL-like AST + parse
+  storage/         WAL + snapshots (.mdf / .mdb)
+  table/           tables + PK index + ScanStrategy
+  vector/          collections + HNSW
+  user_endpoints/  generated endpoints
+  terminal/        web terminal runtimes
+web/               admin UI
+docs/              agent_api.md, distributed.md
+.docs/             arhitektura, roadmap, memory spec
+tests/             integration testovi po fazama
+scripts/           npr. setup_agibrain.bql
+benches/           startup, wal_replay
+```
 
 ## GitHub priprema
 
-Za repo je preporuka:
-- commit `src/`, `web/`, `tests/`, `.docs/`, `.cursor/rules/`, `README.md`, `README_EN.md`
-- ne commit-ovati lokalni `brain_config.json`
-- ne commit-ovati `.mdf`, `.wal`, `target/`, `certs/`, lokalne slike i privatne ključeve
+Commit-uj: `src/`, `web/`, `tests/`, `docs/`, `.docs/`, `.cursor/rules/`, `README.md`, `README_EN.md`, `scripts/`, `benches/`, `brain_config.example.json`.
 
-Pogledaj `.gitignore` za konkretan spisak.
+Ne commit-uj: lokalni `brain_config.json`, `.mdf` / `.mdb` / `.wal`, `target/`, `certs/`, privatne ključeve.
 
 ## Dodatna dokumentacija
 
-Detaljnija dokumentacija je u `.docs/`:
-- `.docs/overview.md`
-- `.docs/architecture.md`
-- `.docs/commands-and-syntax.md`
-- `.docs/persistence-and-runtime-files.md`
-- `.docs/development-workflow.md`
-- `.docs/help.md`
+- [`docs/agent_api.md`](docs/agent_api.md) — Agent API
+- [`docs/distributed.md`](docs/distributed.md) — distributed sloj
+- [`.docs/overview.md`](.docs/overview.md)
+- [`.docs/architecture.md`](.docs/architecture.md)
+- [`.docs/commands-and-syntax.md`](.docs/commands-and-syntax.md)
+- [`.docs/persistence-and-runtime-files.md`](.docs/persistence-and-runtime-files.md)
+- [`.docs/brain-memory-roadmap.md`](.docs/brain-memory-roadmap.md)
+- [`.docs/brain-execution-plan-v1-v5.md`](.docs/brain-execution-plan-v1-v5.md)
+- [`.docs/memory-model-spec.md`](.docs/memory-model-spec.md)
+- [`.docs/development-workflow.md`](.docs/development-workflow.md)
+- [`.docs/help.md`](.docs/help.md)
