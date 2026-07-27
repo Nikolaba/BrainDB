@@ -16,6 +16,7 @@ use crate::agent::session::SessionManager;
 use crate::api;
 use crate::database::config::{GeneratedEndpointListenerConfig, ServerConfig};
 use crate::database::manager::DatabaseManager;
+use crate::distributed::health::ClusterRuntime;
 use crate::user_endpoints;
 
 type DynShutdownError = Box<dyn Error + Send + Sync>;
@@ -28,6 +29,8 @@ pub async fn start_web_server() -> Result<(), Box<dyn Error>> {
     let server_config = db_manager.config.server.clone();
     let db_manager_data = web::Data::new(Mutex::new(db_manager));
     let session_manager_data = web::Data::new(Mutex::new(SessionManager::default()));
+    let cluster_runtime_data =
+        web::Data::new(Mutex::new(ClusterRuntime::single_node(1)));
     let (tcp_shutdown_tx, tcp_shutdown_rx) = watch::channel(false);
 
     print_server_banner(&server_config);
@@ -35,6 +38,7 @@ pub async fn start_web_server() -> Result<(), Box<dyn Error>> {
     let http_server = build_http_listener(
         db_manager_data.clone(),
         session_manager_data.clone(),
+        cluster_runtime_data.clone(),
         server_config.clone(),
     )?;
     let http_handle = http_server.handle();
@@ -144,6 +148,7 @@ fn build_generated_endpoint_listener(
 fn build_http_listener(
     db_manager_data: web::Data<Mutex<DatabaseManager>>,
     session_manager_data: web::Data<Mutex<SessionManager>>,
+    cluster_runtime_data: web::Data<Mutex<ClusterRuntime>>,
     server_config: ServerConfig,
 ) -> Result<Server, Box<dyn Error>> {
     let http_server = HttpServer::new(move || {
@@ -166,6 +171,7 @@ fn build_http_listener(
             )
             .app_data(db_manager_data.clone())
             .app_data(session_manager_data.clone())
+            .app_data(cluster_runtime_data.clone())
             .configure(api::configure)
             .service(actix_files::Files::new("/", "./web").index_file("index.html"))
     })

@@ -3,6 +3,7 @@ pub mod agent;
 pub mod auth;
 pub mod catalog;
 pub mod docs;
+pub mod health;
 pub mod query;
 pub mod storage;
 pub mod terminal;
