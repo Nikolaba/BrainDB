@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -13,7 +14,25 @@ use crate::execution::result::ExecutionResult;
 use crate::graph::model::Edge;
 use crate::memory::build_account_memory_runtime_rows;
 use crate::parser::{self, Command, JoinType};
+use crate::table::model::{Row, Table};
 use crate::vector::vectorizer::{ImageVectorizer, StubVectorizer};
+
+/// Physical join algorithm chosen by the executor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinStrategy {
+    NestedLoop,
+    HashJoin,
+}
+
+const HASH_JOIN_ROW_THRESHOLD: usize = 100;
+
+pub fn choose_join_strategy(left_rows: usize, right_rows: usize) -> JoinStrategy {
+    if left_rows > HASH_JOIN_ROW_THRESHOLD && right_rows > HASH_JOIN_ROW_THRESHOLD {
+        JoinStrategy::HashJoin
+    } else {
+        JoinStrategy::NestedLoop
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ApiExecutionContext {
@@ -464,62 +483,27 @@ fn execute_command(
                     columns.push(format!("{}.{}", right_table, col.name));
                 }
 
-                let mut result_rows = Vec::new();
-
-                match join_type {
-                    JoinType::Inner => {
-                        for left_row in &left.rows {
-                            for right_row in &right.rows {
-                                if left_row.values[left_idx] == right_row.values[right_idx] {
-                                    let mut combined = left_row.values.clone();
-                                    combined.extend(right_row.values.clone());
-                                    result_rows.push(combined);
-                                }
-                            }
-                        }
+                let strategy = choose_join_strategy(left.rows.len(), right.rows.len());
+                let result_rows = match (join_type, strategy) {
+                    (JoinType::Inner, JoinStrategy::HashJoin) => {
+                        execute_hash_join_inner(left, right, left_idx, right_idx)
                     }
-                    JoinType::Left => {
-                        for left_row in &left.rows {
-                            let mut matched = false;
-                            for right_row in &right.rows {
-                                if left_row.values[left_idx] == right_row.values[right_idx] {
-                                    let mut combined = left_row.values.clone();
-                                    combined.extend(right_row.values.clone());
-                                    result_rows.push(combined);
-                                    matched = true;
-                                }
-                            }
-                            if !matched {
-                                let mut combined = left_row.values.clone();
-                                for _ in &right.schema.columns {
-                                    combined.push(Value::Varchar("NULL".to_string()));
-                                }
-                                result_rows.push(combined);
-                            }
-                        }
+                    (JoinType::Left, JoinStrategy::HashJoin) => {
+                        execute_hash_join_left(left, right, left_idx, right_idx)
                     }
-                    JoinType::Right => {
-                        for right_row in &right.rows {
-                            let mut matched = false;
-                            for left_row in &left.rows {
-                                if left_row.values[left_idx] == right_row.values[right_idx] {
-                                    let mut combined = left_row.values.clone();
-                                    combined.extend(right_row.values.clone());
-                                    result_rows.push(combined);
-                                    matched = true;
-                                }
-                            }
-                            if !matched {
-                                let mut combined = Vec::new();
-                                for _ in &left.schema.columns {
-                                    combined.push(Value::Varchar("NULL".to_string()));
-                                }
-                                combined.extend(right_row.values.clone());
-                                result_rows.push(combined);
-                            }
-                        }
+                    (JoinType::Right, JoinStrategy::HashJoin) => {
+                        execute_hash_join_right(left, right, left_idx, right_idx)
                     }
-                }
+                    (JoinType::Inner, JoinStrategy::NestedLoop) => {
+                        execute_nested_loop_inner(left, right, left_idx, right_idx)
+                    }
+                    (JoinType::Left, JoinStrategy::NestedLoop) => {
+                        execute_nested_loop_left(left, right, left_idx, right_idx)
+                    }
+                    (JoinType::Right, JoinStrategy::NestedLoop) => {
+                        execute_nested_loop_right(left, right, left_idx, right_idx)
+                    }
+                };
 
                 let rows = result_rows
                     .into_iter()
@@ -1232,4 +1216,191 @@ fn split_bql_commands(contents: &str) -> Vec<String> {
     }
 
     commands
+}
+
+fn merge_joined_rows(left: &Row, right: &Row) -> Vec<Value> {
+    let mut combined = left.values.clone();
+    combined.extend(right.values.clone());
+    combined
+}
+
+fn null_pad_right(left: &Row, right_cols: usize) -> Vec<Value> {
+    let mut combined = left.values.clone();
+    for _ in 0..right_cols {
+        combined.push(Value::Varchar("NULL".to_string()));
+    }
+    combined
+}
+
+fn null_pad_left(left_cols: usize, right: &Row) -> Vec<Value> {
+    let mut combined = Vec::new();
+    for _ in 0..left_cols {
+        combined.push(Value::Varchar("NULL".to_string()));
+    }
+    combined.extend(right.values.clone());
+    combined
+}
+
+fn build_join_hash<'a>(
+    table: &'a Table,
+    key_idx: usize,
+) -> HashMap<Value, Vec<&'a Row>> {
+    let mut map: HashMap<Value, Vec<&Row>> = HashMap::new();
+    for row in &table.rows {
+        if let Some(key) = row.values.get(key_idx) {
+            map.entry(key.clone()).or_default().push(row);
+        }
+    }
+    map
+}
+
+fn execute_hash_join_inner(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    // Build on the smaller side, probe with the larger.
+    let build_right = right.rows.len() <= left.rows.len();
+    let mut result = Vec::new();
+
+    if build_right {
+        let hash = build_join_hash(right, right_idx);
+        for left_row in &left.rows {
+            if let Some(key) = left_row.values.get(left_idx) {
+                if let Some(matches) = hash.get(key) {
+                    for right_row in matches {
+                        result.push(merge_joined_rows(left_row, right_row));
+                    }
+                }
+            }
+        }
+    } else {
+        let hash = build_join_hash(left, left_idx);
+        for right_row in &right.rows {
+            if let Some(key) = right_row.values.get(right_idx) {
+                if let Some(matches) = hash.get(key) {
+                    for left_row in matches {
+                        result.push(merge_joined_rows(left_row, right_row));
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+fn execute_hash_join_left(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    let hash = build_join_hash(right, right_idx);
+    let right_cols = right.schema.columns.len();
+    let mut result = Vec::new();
+    for left_row in &left.rows {
+        let mut matched = false;
+        if let Some(key) = left_row.values.get(left_idx) {
+            if let Some(matches) = hash.get(key) {
+                for right_row in matches {
+                    result.push(merge_joined_rows(left_row, right_row));
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            result.push(null_pad_right(left_row, right_cols));
+        }
+    }
+    result
+}
+
+fn execute_hash_join_right(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    let hash = build_join_hash(left, left_idx);
+    let left_cols = left.schema.columns.len();
+    let mut result = Vec::new();
+    for right_row in &right.rows {
+        let mut matched = false;
+        if let Some(key) = right_row.values.get(right_idx) {
+            if let Some(matches) = hash.get(key) {
+                for left_row in matches {
+                    result.push(merge_joined_rows(left_row, right_row));
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            result.push(null_pad_left(left_cols, right_row));
+        }
+    }
+    result
+}
+
+fn execute_nested_loop_inner(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    let mut result = Vec::new();
+    for left_row in &left.rows {
+        for right_row in &right.rows {
+            if left_row.values[left_idx] == right_row.values[right_idx] {
+                result.push(merge_joined_rows(left_row, right_row));
+            }
+        }
+    }
+    result
+}
+
+fn execute_nested_loop_left(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    let right_cols = right.schema.columns.len();
+    let mut result = Vec::new();
+    for left_row in &left.rows {
+        let mut matched = false;
+        for right_row in &right.rows {
+            if left_row.values[left_idx] == right_row.values[right_idx] {
+                result.push(merge_joined_rows(left_row, right_row));
+                matched = true;
+            }
+        }
+        if !matched {
+            result.push(null_pad_right(left_row, right_cols));
+        }
+    }
+    result
+}
+
+fn execute_nested_loop_right(
+    left: &Table,
+    right: &Table,
+    left_idx: usize,
+    right_idx: usize,
+) -> Vec<Vec<Value>> {
+    let left_cols = left.schema.columns.len();
+    let mut result = Vec::new();
+    for right_row in &right.rows {
+        let mut matched = false;
+        for left_row in &left.rows {
+            if left_row.values[left_idx] == right_row.values[right_idx] {
+                result.push(merge_joined_rows(left_row, right_row));
+                matched = true;
+            }
+        }
+        if !matched {
+            result.push(null_pad_left(left_cols, right_row));
+        }
+    }
+    result
 }
