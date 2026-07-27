@@ -24,6 +24,8 @@ utoipa-swagger-ui = { version = "9.0.2", features = ["actix-web"] }
 quick-xml = { version = "0.37.5", features = ["serialize"] }
 prost = "0.13.5"
 hnsw_rs = "0.3.4"
+bincode = "1"
+zstd = "0.13.3"
 
 [dev-dependencies]
 criterion = "0.5"

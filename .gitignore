@@ -10,7 +10,9 @@
 /*.mdf
 /*.wal
 /*.walpos
+/*.mdb
 /*.tmp
+/*.mdb.tmp
 
 # Local generated images/data
 /images/

@@ -115,6 +115,8 @@ impl DatabaseManager {
 
         if let Some(data_file) = data_file {
             let _ = std::fs::remove_file(&data_file);
+            let mdb = Path::new(&data_file).with_extension("mdb");
+            let _ = std::fs::remove_file(&mdb);
             let wal = Path::new(&data_file).with_extension("wal");
             let _ = std::fs::remove_file(&wal);
             let walpos = Path::new(&data_file).with_extension("walpos");
@@ -155,7 +157,10 @@ impl DatabaseManager {
             {
                 db.save_to_file(&db_info.data_file)?;
 
-                if let Ok(metadata) = std::fs::metadata(&db_info.data_file) {
+                let size_path = Database::binary_snapshot_path(&db_info.data_file);
+                if let Ok(metadata) = std::fs::metadata(&size_path) {
+                    db_info.update_size(metadata.len());
+                } else if let Ok(metadata) = std::fs::metadata(&db_info.data_file) {
                     db_info.update_size(metadata.len());
                 }
 
@@ -185,7 +190,10 @@ impl DatabaseManager {
             if let Some(db_info) = self.config.databases.iter_mut().find(|d| &d.name == name) {
                 db.save_to_file(&db_info.data_file)?;
 
-                if let Ok(metadata) = std::fs::metadata(&db_info.data_file) {
+                let size_path = Database::binary_snapshot_path(&db_info.data_file);
+                if let Ok(metadata) = std::fs::metadata(&size_path) {
+                    db_info.update_size(metadata.len());
+                } else if let Ok(metadata) = std::fs::metadata(&db_info.data_file) {
                     db_info.update_size(metadata.len());
                 }
 
