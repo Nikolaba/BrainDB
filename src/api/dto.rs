@@ -53,6 +53,8 @@ pub struct FunctionInfo {
 pub struct QueryRequest {
     pub sql: String,
     pub database: Option<String>,
+    /// Optional preferred cluster node id (also accepted via `X-BrainDB-Preferred-Node`).
+    pub preferred_node: Option<u64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -61,6 +63,10 @@ pub struct QueryResponse {
     pub message: String,
     pub columns: Option<Vec<String>>,
     pub rows: Option<Vec<Vec<String>>>,
+    /// Read/Write classification used by the replica router.
+    pub query_kind: Option<String>,
+    /// Node the router would send this query to (advisory in single-process mode).
+    pub routed_node: Option<u64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

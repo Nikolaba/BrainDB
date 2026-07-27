@@ -83,6 +83,7 @@ fn agent_sql_query_returns_memories_sorted_by_emotion() {
         context: Some(session_id.clone()),
         payload: QueryPayload::Sql("SELECT * FROM demo.users".into()),
         database: Some("agent_test".into()),
+        preferred_node: None,
     };
 
     let response = execute_agent_query(&mut mgr, &mut sessions, query).unwrap();

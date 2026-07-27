@@ -131,6 +131,7 @@ pub fn store_experience(
                     }
                 )),
                 database: Some(db_name),
+                preferred_node: None,
             },
             response: crate::agent::dto::AgentResponse {
                 memories: vec![crate::agent::dto::MemoryRecord {

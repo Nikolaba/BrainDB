@@ -6,6 +6,7 @@ use crate::api::dto::{
 };
 use crate::api::security::require_api_identity;
 use crate::database::manager::DatabaseManager;
+use crate::distributed::read_replica::{classify_sql, parse_preferred_node, QueryKind};
 use crate::execution::executor::{execute_sql, execute_sql_as_api_user};
 use crate::execution::planner::{plan_query, PlanStep};
 use crate::parser;
@@ -50,11 +51,23 @@ pub async fn execute_query(
         result
     };
 
+    let preferred = query
+        .preferred_node
+        .or_else(|| parse_preferred_node(req.headers().get("X-BrainDB-Preferred-Node").and_then(|v| v.to_str().ok())));
+    let kind = classify_sql(&query.sql);
+    // Single-process advisory routing metadata (multi-node runtime uses QueryRouter).
+    let routed_node = preferred.or(Some(1));
+
     let response = QueryResponse {
         success: result.success,
         message: result.message,
         columns: result.columns,
         rows: result.rows,
+        query_kind: Some(match kind {
+            QueryKind::Read => "read".into(),
+            QueryKind::Write => "write".into(),
+        }),
+        routed_node,
     };
 
     if response.success {

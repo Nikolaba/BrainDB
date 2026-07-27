@@ -45,11 +45,13 @@ pub async fn load_to_storage(
 
     if prev_db != db_to_save {
         if let Err(e) = mgr.use_database(db_to_save.clone()) {
-            return Ok(HttpResponse::BadRequest().json(QueryResponse {
+            return             Ok(HttpResponse::BadRequest().json(QueryResponse {
                 success: false,
                 message: e,
                 columns: None,
                 rows: None,
+                query_kind: None,
+                routed_node: None,
             }));
         }
     }
@@ -65,6 +67,8 @@ pub async fn load_to_storage(
                 message: format!("Database '{}' saved to storage.", db_to_save),
                 columns: None,
                 rows: None,
+                query_kind: None,
+                routed_node: None,
             }))
         }
         Err(e) => {
@@ -76,6 +80,8 @@ pub async fn load_to_storage(
                 message: format!("Error saving database: {}", e),
                 columns: None,
                 rows: None,
+                query_kind: None,
+                routed_node: None,
             }))
         }
     }

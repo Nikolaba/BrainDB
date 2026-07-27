@@ -119,6 +119,9 @@ pub struct AgentQuery {
     /// Optional database override (defaults to session / current DB).
     #[serde(default)]
     pub database: Option<String>,
+    /// Preferred cluster node for read replicas (`X-BrainDB-Preferred-Node`).
+    #[serde(default)]
+    pub preferred_node: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
@@ -313,6 +316,7 @@ mod tests {
             context: Some("sess-1".into()),
             payload: QueryPayload::Sql("SELECT * FROM demo.users".into()),
             database: Some("testN".into()),
+            preferred_node: None,
         };
         let json = serde_json::to_string(&q).unwrap();
         let back: AgentQuery = serde_json::from_str(&json).unwrap();
