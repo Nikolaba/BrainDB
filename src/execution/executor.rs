@@ -394,74 +394,8 @@ fn execute_command(
                             .iter()
                             .map(|c| c.name.clone())
                             .collect::<Vec<_>>();
-                        let rows = if let Some(where_cond) = &where_clause {
-                            let col_idx = table.schema.columns.iter().position(|c| {
-                                c.name.eq_ignore_ascii_case(&where_cond.column)
-                            });
-
-                            match col_idx {
-                                Some(col_idx) => {
-                                    let col_type = &table.schema.columns[col_idx].data_type;
-                                    let target_value =
-                                        Value::from_string(&where_cond.value, col_type);
-                                    let pk_idx = table.pk_column_index();
-
-                                    // O(1) path: equality on the PK column.
-                                    if where_cond.operator == "=" && col_idx == pk_idx {
-                                        if let Some(row_idx) = table.lookup_by_pk(&target_value) {
-                                            table
-                                                .rows
-                                                .get(row_idx)
-                                                .map(|row| {
-                                                    vec![row
-                                                        .values
-                                                        .iter()
-                                                        .map(|v| format!("{:?}", v))
-                                                        .collect::<Vec<_>>()]
-                                                })
-                                                .unwrap_or_default()
-                                        } else {
-                                            vec![]
-                                        }
-                                    } else {
-                                        table
-                                            .rows
-                                            .iter()
-                                            .filter(|row| {
-                                                row.values
-                                                    .get(col_idx)
-                                                    .map(|val| {
-                                                        val.compare(
-                                                            &where_cond.operator,
-                                                            &target_value,
-                                                        )
-                                                    })
-                                                    .unwrap_or(false)
-                                            })
-                                            .map(|row| {
-                                                row.values
-                                                    .iter()
-                                                    .map(|v| format!("{:?}", v))
-                                                    .collect()
-                                            })
-                                            .collect()
-                                    }
-                                }
-                                None => table
-                                    .rows
-                                    .iter()
-                                    .map(|row| {
-                                        row.values.iter().map(|v| format!("{:?}", v)).collect()
-                                    })
-                                    .collect(),
-                            }
-                        } else {
-                            table
-                                .rows
-                                .iter()
-                                .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
-                                .collect::<Vec<Vec<String>>>()
-                        };
+                        let strategy = table.scan_strategy(where_clause.as_ref());
+                        let rows = table.collect_rows_for_scan(&strategy, where_clause.as_ref());
 
                         ExecutionResult::success_with_rows(
                             format!("{} row(s) returned", rows.len()),
