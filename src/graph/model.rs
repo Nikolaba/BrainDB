@@ -19,10 +19,19 @@ pub struct Edge {
     pub properties: HashMap<String, Value>,
 }
 
+/// Adjacency key: (node id, relationship type) → edge indices.
+pub type AdjKey = (Value, String);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Graph {
     pub name: String,
     pub edges: Vec<Edge>,
+    /// Outgoing edges: (from_id, relationship) → edge indices.
+    #[serde(skip)]
+    pub fwd_index: HashMap<AdjKey, Vec<usize>>,
+    /// Incoming edges: (to_id, relationship) → edge indices.
+    #[serde(skip)]
+    pub rev_index: HashMap<AdjKey, Vec<usize>>,
 }
 
 impl Graph {
@@ -30,6 +39,32 @@ impl Graph {
         Self {
             name,
             edges: Vec::new(),
+            fwd_index: HashMap::new(),
+            rev_index: HashMap::new(),
+        }
+    }
+
+    pub fn rebuild_adjacency_index(&mut self) {
+        self.fwd_index.clear();
+        self.rev_index.clear();
+        for (idx, edge) in self.edges.iter().enumerate() {
+            self.fwd_index
+                .entry((edge.from_id.clone(), edge.relationship.clone()))
+                .or_default()
+                .push(idx);
+            self.rev_index
+                .entry((edge.to_id.clone(), edge.relationship.clone()))
+                .or_default()
+                .push(idx);
+        }
+    }
+
+    pub fn index_inserted_edge(&mut self, edge_idx: usize) {
+        if let Some(edge) = self.edges.get(edge_idx) {
+            let from_key = (edge.from_id.clone(), edge.relationship.clone());
+            let to_key = (edge.to_id.clone(), edge.relationship.clone());
+            self.fwd_index.entry(from_key).or_default().push(edge_idx);
+            self.rev_index.entry(to_key).or_default().push(edge_idx);
         }
     }
 

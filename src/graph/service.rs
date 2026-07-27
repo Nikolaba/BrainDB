@@ -77,6 +77,8 @@ impl Database {
         };
 
         graph.edges.push(edge);
+        let edge_idx = graph.edges.len() - 1;
+        graph.index_inserted_edge(edge_idx);
         Ok(())
     }
 
@@ -93,13 +95,20 @@ impl Database {
         source_id: &Value,
     ) -> Result<Vec<(&str, Value)>, String> {
         let graph = self.get_graph(graph_name)?;
+        let key = (source_id.clone(), relationship.to_string());
         let mut related_nodes = Vec::new();
 
-        for edge in &graph.edges {
-            if edge.relationship == relationship {
-                if &edge.from_id == source_id {
+        if let Some(idxs) = graph.fwd_index.get(&key) {
+            for &idx in idxs {
+                if let Some(edge) = graph.edges.get(idx) {
                     related_nodes.push((edge.to_table.as_str(), edge.to_id.clone()));
-                } else if &edge.to_id == source_id {
+                }
+            }
+        }
+
+        if let Some(idxs) = graph.rev_index.get(&key) {
+            for &idx in idxs {
+                if let Some(edge) = graph.edges.get(idx) {
                     related_nodes.push((edge.from_table.as_str(), edge.from_id.clone()));
                 }
             }

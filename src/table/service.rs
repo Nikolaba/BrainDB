@@ -22,6 +22,9 @@ impl Database {
         for table in self.tables.values_mut() {
             table.rebuild_pk_index();
         }
+        for graph in self.graphs.values_mut() {
+            graph.rebuild_adjacency_index();
+        }
     }
 
     pub fn create_table(&mut self, name: String, schema: TableSchema) -> Result<(), String> {
