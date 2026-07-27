@@ -27,6 +27,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Event Listeners
 function setupEventListeners() {
     document.getElementById('execute-btn').addEventListener('click', executeQuery);
+    document.getElementById('explain-btn').addEventListener('click', explainQuery);
     document.getElementById('convert-endpoint-btn').addEventListener('click', openConvertToEndpointFromEditor);
     document.getElementById('save-query-btn').addEventListener('click', saveQueryToFile);
     document.getElementById('save-btn').addEventListener('click', saveToStorage);
@@ -1553,6 +1554,77 @@ async function executeQuery() {
         console.error('Error executing query:', error);
         showError(error.message || 'Failed to execute query');
     }
+}
+
+async function explainQuery() {
+    const sql = document.getElementById('sql-editor').value.trim();
+    if (!sql) {
+        showError('Please enter a SQL query to explain');
+        return;
+    }
+
+    try {
+        const response = await apiFetch(`/api/explain`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ sql, database: currentDatabase }),
+        });
+        const result = await response.json();
+        if (!result.success) {
+            showError(result.message || 'EXPLAIN failed');
+            return;
+        }
+        renderExplainPlan(result);
+        document.getElementById('results-info').textContent =
+            `Query plan · estimated cost ${result.estimated_cost ?? '?'}`;
+    } catch (error) {
+        console.error('Error explaining query:', error);
+        showError(error.message || 'Failed to explain query');
+    }
+}
+
+function renderExplainPlan(plan) {
+    const container = document.getElementById('results-content');
+    const steps = plan.steps || [];
+    const treeLines = (plan.tree || plan.summary || '')
+        .split('\n')
+        .filter(Boolean);
+
+    const nodesHtml = steps.map((step, index) => {
+        const isLast = index === steps.length - 1;
+        const connector = index === 0 ? '' : (isLast ? '└── ' : '├── ');
+        return `
+            <div class="explain-node ${index === 0 ? 'explain-root' : ''}">
+                <span class="explain-connector">${connector}</span>
+                <span class="explain-op">${escapeHtml(step.op)}</span>
+                <span class="explain-detail">${escapeHtml(step.detail || '')}</span>
+            </div>
+        `;
+    }).join('');
+
+    const treeHtml = treeLines.map(line =>
+        `<div class="explain-tree-line">${escapeHtml(line)}</div>`
+    ).join('');
+
+    container.innerHTML = `
+        <div class="explain-plan">
+            <div class="explain-header">
+                <h4>Query Plan</h4>
+                <span class="explain-cost">cost: ${plan.estimated_cost ?? 'n/a'}</span>
+            </div>
+            <div class="explain-tree">${nodesHtml || treeHtml || '<div class="empty-state">No plan steps</div>'}</div>
+        </div>
+    `;
+}
+
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 }
 
 // Save to Storage

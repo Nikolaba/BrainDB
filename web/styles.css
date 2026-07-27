@@ -465,6 +465,73 @@ body.terminal-page-body {
     font-size: 14px;
 }
 
+.explain-plan {
+    padding: 16px 20px;
+    font-family: Consolas, "Courier New", monospace;
+    color: #d4d4d4;
+}
+
+.explain-header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid #3c3c3c;
+    padding-bottom: 8px;
+}
+
+.explain-header h4 {
+    margin: 0;
+    font-size: 14px;
+    color: #cccccc;
+}
+
+.explain-cost {
+    color: #9cdcfe;
+    font-size: 12px;
+}
+
+.explain-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.explain-node {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    background: #252526;
+}
+
+.explain-node.explain-root {
+    background: #2d3a2e;
+    border-left: 3px solid #4ec9b0;
+}
+
+.explain-connector {
+    color: #6a9955;
+    white-space: pre;
+}
+
+.explain-op {
+    color: #4ec9b0;
+    font-weight: 600;
+    min-width: 140px;
+}
+
+.explain-detail {
+    color: #ce9178;
+}
+
+.explain-tree-line {
+    white-space: pre;
+    color: #dcdcaa;
+    padding: 2px 0;
+}
+
 /* Results Table */
 .results-table {
     width: 100%;

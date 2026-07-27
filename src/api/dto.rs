@@ -63,6 +63,22 @@ pub struct QueryResponse {
     pub rows: Option<Vec<Vec<String>>>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExplainStepDto {
+    pub op: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExplainResponse {
+    pub success: bool,
+    pub message: String,
+    pub estimated_cost: Option<usize>,
+    pub summary: Option<String>,
+    pub steps: Option<Vec<ExplainStepDto>>,
+    pub tree: Option<String>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LoadStorageRequest {
     pub database: Option<String>,

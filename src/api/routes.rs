@@ -68,6 +68,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
             web::get().to(catalog::list_functions),
         )
         .route("/api/query", web::post().to(query::execute_query))
+        .route("/api/explain", web::post().to(query::explain_query))
         .route(
             "/api/terminal/execute",
             web::post().to(terminal::execute_terminal),
