@@ -75,7 +75,11 @@ impl CostModel {
 /// Build a physical plan for SELECT / JOIN commands. Other commands return None.
 pub fn plan_query(db: &Database, command: &Command) -> Option<QueryPlan> {
     match command {
-        Command::SelectTable { name, where_clause } => {
+        Command::SelectTable {
+            name,
+            where_clause,
+            limit: _,
+        } => {
             let table = db.get_table(name).ok()?;
             let strategy = table.scan_strategy(where_clause.as_ref());
             let scan_cost = CostModel::estimate_scan(table.rows.len(), &strategy);

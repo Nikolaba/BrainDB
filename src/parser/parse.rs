@@ -10,13 +10,13 @@ use crate::programmability::model::Parameter;
 use crate::table::model::{Column, TableSchema};
 
 static SELECT_JOIN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+(inner|left|right)\s+join\s+([a-zA-Z0-9_.]+)\s+on\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+    Regex::new(r"(?i)^select(?:\s+top\s+(\d+))?\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+(inner|left|right)\s+join\s+([a-zA-Z0-9_.]+)\s+on\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)(?:\s+where\s+(.+?))?(?:\s+limit\s+(\d+))?$").unwrap()
 });
 static SELECT_GRAPH_VECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+where\s+graph\s+([a-zA-Z0-9_.]+)\.([a-zA-Z0-9_]+)\s+in\s*\(\s*find\s+vector\s+([a-zA-Z0-9_.]+)\s+similar\s+to\s+'([^']+)'\s*\)$").unwrap()
 });
 static SELECT_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
+    Regex::new(r"(?i)^select(?:\s+top\s+(\d+))?\s+\*\s+from\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+?))?(?:\s+limit\s+(\d+))?$").unwrap()
 });
 static SELECT_GRAPH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^select\s+\*\s+from\s+graph\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap()
@@ -26,6 +26,17 @@ static SELECT_VECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static EXPLAIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^explain\s+(.+)$").unwrap());
+
+fn merge_top_limit(top: Option<&str>, limit: Option<&str>) -> Option<usize> {
+    let top_n = top.and_then(|s| s.parse::<usize>().ok());
+    let limit_n = limit.and_then(|s| s.parse::<usize>().ok());
+    match (top_n, limit_n) {
+        (Some(t), Some(l)) => Some(t.min(l)),
+        (Some(t), None) => Some(t),
+        (None, Some(l)) => Some(l),
+        (None, None) => None,
+    }
+}
 
 pub fn parse_command(input: &str) -> Command {
     let input = input.trim();
@@ -297,14 +308,18 @@ pub fn parse_command(input: &str) -> Command {
         };
     }
 
-    let join_regex = Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+(inner|left|right)\s+join\s+([a-zA-Z0-9_.]+)\s+on\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap();
+    let join_regex = Regex::new(r"(?i)^select(?:\s+top\s+(\d+))?\s+\*\s+from\s+([a-zA-Z0-9_.]+)\s+(inner|left|right)\s+join\s+([a-zA-Z0-9_.]+)\s+on\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)(?:\s+where\s+(.+?))?(?:\s+limit\s+(\d+))?$").unwrap();
     if let Some(captures) = join_regex.captures(input) {
-        let left_table = captures.get(1).unwrap().as_str().to_string();
-        let join_type_str = captures.get(2).unwrap().as_str().to_lowercase();
-        let right_table = captures.get(3).unwrap().as_str().to_string();
-        let left_column = captures.get(4).unwrap().as_str().to_string();
-        let right_column = captures.get(5).unwrap().as_str().to_string();
-        let where_str = captures.get(6).map(|m| m.as_str());
+        let limit = merge_top_limit(
+            captures.get(1).map(|m| m.as_str()),
+            captures.get(8).map(|m| m.as_str()),
+        );
+        let left_table = captures.get(2).unwrap().as_str().to_string();
+        let join_type_str = captures.get(3).unwrap().as_str().to_lowercase();
+        let right_table = captures.get(4).unwrap().as_str().to_string();
+        let left_column = captures.get(5).unwrap().as_str().to_string();
+        let right_column = captures.get(6).unwrap().as_str().to_string();
+        let where_str = captures.get(7).map(|m| m.as_str());
 
         let join_type = match join_type_str.as_str() {
             "inner" => JoinType::Inner,
@@ -325,6 +340,7 @@ pub fn parse_command(input: &str) -> Command {
             join_type,
             join_condition,
             where_clause,
+            limit,
         };
     }
 
@@ -358,11 +374,19 @@ pub fn parse_command(input: &str) -> Command {
     }
 
     let select_table_regex =
-        Regex::new(r"(?i)^select\s+\*\s+from\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+))?$").unwrap();
+        Regex::new(r"(?i)^select(?:\s+top\s+(\d+))?\s+\*\s+from\s+([a-zA-Z0-9_.]+)(?:\s+where\s+(.+?))?(?:\s+limit\s+(\d+))?$").unwrap();
     if let Some(captures) = select_table_regex.captures(input) {
-        let name = captures.get(1).unwrap().as_str().to_string();
-        let where_clause = captures.get(2).map(|m| parse_where_clause(m.as_str()));
-        return Command::SelectTable { name, where_clause };
+        let limit = merge_top_limit(
+            captures.get(1).map(|m| m.as_str()),
+            captures.get(4).map(|m| m.as_str()),
+        );
+        let name = captures.get(2).unwrap().as_str().to_string();
+        let where_clause = captures.get(3).map(|m| parse_where_clause(m.as_str()));
+        return Command::SelectTable {
+            name,
+            where_clause,
+            limit,
+        };
     }
 
     let select_graph_regex =
@@ -561,12 +585,16 @@ fn parse_data_type(type_str: &str) -> DataType {
 
 fn try_parse_select(input: &str) -> Option<Command> {
     if let Some(captures) = SELECT_JOIN_RE.captures(input) {
-        let left_table = captures.get(1).unwrap().as_str().to_string();
-        let join_type_str = captures.get(2).unwrap().as_str().to_lowercase();
-        let right_table = captures.get(3).unwrap().as_str().to_string();
-        let left_column = captures.get(4).unwrap().as_str().to_string();
-        let right_column = captures.get(5).unwrap().as_str().to_string();
-        let where_str = captures.get(6).map(|m| m.as_str());
+        let limit = merge_top_limit(
+            captures.get(1).map(|m| m.as_str()),
+            captures.get(8).map(|m| m.as_str()),
+        );
+        let left_table = captures.get(2).unwrap().as_str().to_string();
+        let join_type_str = captures.get(3).unwrap().as_str().to_lowercase();
+        let right_table = captures.get(4).unwrap().as_str().to_string();
+        let left_column = captures.get(5).unwrap().as_str().to_string();
+        let right_column = captures.get(6).unwrap().as_str().to_string();
+        let where_str = captures.get(7).map(|m| m.as_str());
 
         let join_type = match join_type_str.as_str() {
             "inner" => JoinType::Inner,
@@ -584,6 +612,7 @@ fn try_parse_select(input: &str) -> Option<Command> {
                 right_column,
             },
             where_clause: where_str.map(parse_where_clause),
+            limit,
         });
     }
 
@@ -612,9 +641,14 @@ fn try_parse_select(input: &str) -> Option<Command> {
     }
 
     if let Some(captures) = SELECT_TABLE_RE.captures(input) {
+        let limit = merge_top_limit(
+            captures.get(1).map(|m| m.as_str()),
+            captures.get(4).map(|m| m.as_str()),
+        );
         return Some(Command::SelectTable {
-            name: captures.get(1).unwrap().as_str().to_string(),
-            where_clause: captures.get(2).map(|m| parse_where_clause(m.as_str())),
+            name: captures.get(2).unwrap().as_str().to_string(),
+            where_clause: captures.get(3).map(|m| parse_where_clause(m.as_str())),
+            limit,
         });
     }
 

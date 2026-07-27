@@ -111,6 +111,8 @@ pub enum Command {
     SelectTable {
         name: String,
         where_clause: Option<WhereCondition>,
+        /// `SELECT TOP n` / `LIMIT n`
+        limit: Option<usize>,
     },
     SelectJoin {
         left_table: String,
@@ -118,6 +120,7 @@ pub enum Command {
         join_type: JoinType,
         join_condition: JoinCondition,
         where_clause: Option<WhereCondition>,
+        limit: Option<usize>,
     },
     SelectGraph {
         name: String,

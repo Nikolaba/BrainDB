@@ -403,7 +403,11 @@ fn execute_command(
                 no_database_selected()
             }
         }
-        Command::SelectTable { name, where_clause } => {
+        Command::SelectTable {
+            name,
+            where_clause,
+            limit,
+        } => {
             if let Some(db) = mgr.get_current_database() {
                 match db.get_table(&name) {
                     Ok(table) => {
@@ -414,7 +418,11 @@ fn execute_command(
                             .map(|c| c.name.clone())
                             .collect::<Vec<_>>();
                         let strategy = table.scan_strategy(where_clause.as_ref());
-                        let rows = table.collect_rows_for_scan(&strategy, where_clause.as_ref());
+                        let mut rows =
+                            table.collect_rows_for_scan(&strategy, where_clause.as_ref());
+                        if let Some(n) = limit {
+                            rows.truncate(n);
+                        }
 
                         ExecutionResult::success_with_rows(
                             format!("{} row(s) returned", rows.len()),
@@ -434,6 +442,7 @@ fn execute_command(
             join_type,
             join_condition,
             where_clause: _,
+            limit,
         } => {
             if let Some(db) = mgr.get_current_database() {
                 let left = match db.get_table(&left_table) {
@@ -505,10 +514,13 @@ fn execute_command(
                     }
                 };
 
-                let rows = result_rows
+                let mut rows = result_rows
                     .into_iter()
                     .map(|row| row.into_iter().map(|v| format!("{:?}", v)).collect())
                     .collect::<Vec<Vec<String>>>();
+                if let Some(n) = limit {
+                    rows.truncate(n);
+                }
 
                 ExecutionResult::success_with_rows(
                     format!("{} row(s) returned", rows.len()),
