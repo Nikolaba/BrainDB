@@ -80,6 +80,8 @@ impl Database {
         };
 
         collection.entries.push(entry);
+        let entry_idx = collection.entries.len() - 1;
+        collection.index_inserted_vector(entry_idx);
         Ok(())
     }
 
@@ -105,6 +107,26 @@ impl Database {
             ));
         }
 
+        let k = limit.unwrap_or(10).max(1);
+
+        if let Some(ref index) = collection.hnsw {
+            if !collection.entries.is_empty() {
+                let hits = index.search(target_vector, k.min(collection.entries.len()));
+                let mut results = Vec::with_capacity(hits.len());
+                for (id, distance) in hits {
+                    if let Some(entry) = collection.entries.get(id) {
+                        // DistCosine ≈ 1 - cosine_similarity; recover score for API.
+                        let score = 1.0 - distance;
+                        results.push((score, entry));
+                    }
+                }
+                if !results.is_empty() {
+                    return Ok(results);
+                }
+            }
+        }
+
+        // Fallback brute-force (empty index / rebuild race).
         let mut results: Vec<(f32, &VectorEntry)> = collection
             .entries
             .iter()
@@ -112,11 +134,7 @@ impl Database {
             .collect();
 
         results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        if let Some(l) = limit {
-            results.truncate(l);
-        }
-
+        results.truncate(k);
         Ok(results)
     }
 }

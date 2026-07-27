@@ -25,6 +25,9 @@ impl Database {
         for graph in self.graphs.values_mut() {
             graph.rebuild_adjacency_index();
         }
+        for collection in self.vectors.values_mut() {
+            collection.rebuild_hnsw();
+        }
     }
 
     pub fn create_table(&mut self, name: String, schema: TableSchema) -> Result<(), String> {

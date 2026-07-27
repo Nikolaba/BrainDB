@@ -23,6 +23,7 @@ utoipa = { version = "5.5.0", features = ["actix_extras"] }
 utoipa-swagger-ui = { version = "9.0.2", features = ["actix-web"] }
 quick-xml = { version = "0.37.5", features = ["serialize"] }
 prost = "0.13.5"
+hnsw_rs = "0.3.4"
 
 [dev-dependencies]
 criterion = "0.5"
