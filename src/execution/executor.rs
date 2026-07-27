@@ -407,22 +407,22 @@ fn execute_command(
             name,
             where_clause,
             limit,
+            projection,
         } => {
             if let Some(db) = mgr.get_current_database() {
                 match db.get_table(&name) {
                     Ok(table) => {
-                        let columns = table
-                            .schema
-                            .columns
-                            .iter()
-                            .map(|c| c.name.clone())
-                            .collect::<Vec<_>>();
                         let strategy = table.scan_strategy(where_clause.as_ref());
-                        let mut rows =
-                            table.collect_rows_for_scan(&strategy, where_clause.as_ref());
+                        let mut matched =
+                            table.collect_matching_rows(&strategy, where_clause.as_ref());
                         if let Some(n) = limit {
-                            rows.truncate(n);
+                            matched.truncate(n);
                         }
+                        let (columns, rows) = crate::execution::expr_eval::project_rows(
+                            &projection,
+                            &matched,
+                            &table.schema,
+                        );
 
                         ExecutionResult::success_with_rows(
                             format!("{} row(s) returned", rows.len()),

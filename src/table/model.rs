@@ -117,30 +117,28 @@ impl Table {
         strategy: &ScanStrategy,
         where_cond: Option<&WhereCondition>,
     ) -> Vec<Vec<String>> {
+        self.collect_matching_rows(strategy, where_cond)
+            .into_iter()
+            .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
+            .collect()
+    }
+
+    pub fn collect_matching_rows(
+        &self,
+        strategy: &ScanStrategy,
+        where_cond: Option<&WhereCondition>,
+    ) -> Vec<&Row> {
         match strategy {
             ScanStrategy::PrimaryKeyLookup(key) => {
                 if let Some(row_idx) = self.lookup_by_pk(key) {
-                    self.rows
-                        .get(row_idx)
-                        .map(|row| {
-                            vec![row
-                                .values
-                                .iter()
-                                .map(|v| format!("{:?}", v))
-                                .collect::<Vec<_>>()]
-                        })
-                        .unwrap_or_default()
+                    self.rows.get(row_idx).into_iter().collect()
                 } else {
                     vec![]
                 }
             }
             ScanStrategy::FullTable | ScanStrategy::IndexRange(_) => {
                 let Some(cond) = where_cond else {
-                    return self
-                        .rows
-                        .iter()
-                        .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
-                        .collect();
+                    return self.rows.iter().collect();
                 };
                 let Some(col_idx) = self
                     .schema
@@ -148,11 +146,7 @@ impl Table {
                     .iter()
                     .position(|c| c.name.eq_ignore_ascii_case(&cond.column))
                 else {
-                    return self
-                        .rows
-                        .iter()
-                        .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
-                        .collect();
+                    return self.rows.iter().collect();
                 };
                 let col_type = &self.schema.columns[col_idx].data_type;
                 let target = Value::from_string(&cond.value, col_type);
@@ -164,7 +158,6 @@ impl Table {
                             .map(|val| val.compare(&cond.operator, &target))
                             .unwrap_or(false)
                     })
-                    .map(|row| row.values.iter().map(|v| format!("{:?}", v)).collect())
                     .collect()
             }
         }

@@ -79,6 +79,7 @@ pub fn plan_query(db: &Database, command: &Command) -> Option<QueryPlan> {
             name,
             where_clause,
             limit: _,
+            projection: _,
         } => {
             let table = db.get_table(name).ok()?;
             let strategy = table.scan_strategy(where_clause.as_ref());

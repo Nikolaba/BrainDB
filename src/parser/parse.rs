@@ -386,6 +386,7 @@ pub fn parse_command(input: &str) -> Command {
             name,
             where_clause,
             limit,
+            projection: crate::parser::expr::Projection::Star,
         };
     }
 
@@ -497,7 +498,7 @@ fn parse_memory_task_focus(value: &str) -> Option<MemoryTaskFocus> {
     }
 }
 
-fn parse_where_clause(where_str: &str) -> WhereCondition {
+pub fn parse_where_clause(where_str: &str) -> WhereCondition {
     let operators = vec!["!=", ">=", "<=", "=", ">", "<"];
 
     for op in operators {
@@ -556,7 +557,7 @@ fn parse_parameters(params_str: &str) -> Vec<Parameter> {
     params
 }
 
-fn parse_data_type(type_str: &str) -> DataType {
+pub fn parse_data_type(type_str: &str) -> DataType {
     let type_str = type_str.to_lowercase();
     if type_str.starts_with("int") {
         DataType::Int
@@ -640,6 +641,18 @@ fn try_parse_select(input: &str) -> Option<Command> {
         });
     }
 
+    // Projection-aware SELECT (TOP/LIMIT, *, CAST, arithmetic, functions).
+    if let Some((projection, name, where_clause, limit)) =
+        crate::parser::expr_parse::try_parse_select_with_projection(input)
+    {
+        return Some(Command::SelectTable {
+            name,
+            where_clause,
+            limit,
+            projection,
+        });
+    }
+
     if let Some(captures) = SELECT_TABLE_RE.captures(input) {
         let limit = merge_top_limit(
             captures.get(1).map(|m| m.as_str()),
@@ -649,6 +662,7 @@ fn try_parse_select(input: &str) -> Option<Command> {
             name: captures.get(2).unwrap().as_str().to_string(),
             where_clause: captures.get(3).map(|m| parse_where_clause(m.as_str())),
             limit,
+            projection: crate::parser::expr::Projection::Star,
         });
     }
 

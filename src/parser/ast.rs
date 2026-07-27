@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::model::DatabaseRole;
 use crate::core::value::DataType;
 use crate::memory::MemoryTaskContext;
+use crate::parser::expr::Projection;
 use crate::programmability::model::Parameter;
 use crate::table::model::TableSchema;
 
@@ -113,6 +114,7 @@ pub enum Command {
         where_clause: Option<WhereCondition>,
         /// `SELECT TOP n` / `LIMIT n`
         limit: Option<usize>,
+        projection: Projection,
     },
     SelectJoin {
         left_table: String,
