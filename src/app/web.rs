@@ -12,6 +12,7 @@ use rustls_pemfile::{certs, private_key};
 use tokio::sync::watch;
 
 use crate::access;
+use crate::agent::session::SessionManager;
 use crate::api;
 use crate::database::config::{GeneratedEndpointListenerConfig, ServerConfig};
 use crate::database::manager::DatabaseManager;
@@ -26,11 +27,16 @@ pub async fn start_web_server() -> Result<(), Box<dyn Error>> {
 
     let server_config = db_manager.config.server.clone();
     let db_manager_data = web::Data::new(Mutex::new(db_manager));
+    let session_manager_data = web::Data::new(Mutex::new(SessionManager::default()));
     let (tcp_shutdown_tx, tcp_shutdown_rx) = watch::channel(false);
 
     print_server_banner(&server_config);
 
-    let http_server = build_http_listener(db_manager_data.clone(), server_config.clone())?;
+    let http_server = build_http_listener(
+        db_manager_data.clone(),
+        session_manager_data.clone(),
+        server_config.clone(),
+    )?;
     let http_handle = http_server.handle();
 
     let generated_server = if server_config.generated_user_endpoints.enabled {
@@ -137,6 +143,7 @@ fn build_generated_endpoint_listener(
 
 fn build_http_listener(
     db_manager_data: web::Data<Mutex<DatabaseManager>>,
+    session_manager_data: web::Data<Mutex<SessionManager>>,
     server_config: ServerConfig,
 ) -> Result<Server, Box<dyn Error>> {
     let http_server = HttpServer::new(move || {
@@ -153,7 +160,12 @@ fn build_http_listener(
         App::new()
             .wrap(cors)
             .wrap(middleware::Logger::default())
+            .wrap(
+                middleware::DefaultHeaders::new()
+                    .add((header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")),
+            )
             .app_data(db_manager_data.clone())
+            .app_data(session_manager_data.clone())
             .configure(api::configure)
             .service(actix_files::Files::new("/", "./web").index_file("index.html"))
     })

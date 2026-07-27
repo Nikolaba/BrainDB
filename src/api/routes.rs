@@ -2,7 +2,9 @@ use actix_web::web;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::api::handlers::{admin, auth, catalog, docs, query, storage, terminal, user_endpoints};
+use crate::api::handlers::{
+    admin, agent, auth, catalog, docs, query, storage, terminal, user_endpoints,
+};
 use crate::api::openapi::ApiDoc;
 
 pub fn configure(cfg: &mut web::ServiceConfig) {
@@ -69,6 +71,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         )
         .route("/api/query", web::post().to(query::execute_query))
         .route("/api/explain", web::post().to(query::explain_query))
+        .route("/api/agent/session", web::post().to(agent::create_session))
         .route(
             "/api/terminal/execute",
             web::post().to(terminal::execute_terminal),

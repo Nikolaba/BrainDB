@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
+use utoipa::ToSchema;
 
 use crate::core::value::Value;
 use crate::graph::model::Edge;
@@ -20,7 +21,7 @@ pub enum Intent {
     Store,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct EmotionalState {
     /// -1.0 (negative) … +1.0 (positive)
     pub valence: f32,
@@ -240,7 +241,7 @@ pub struct StoreResult {
     pub edges_created: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct CreateSessionResponse {
     pub session_id: SessionId,
 }
